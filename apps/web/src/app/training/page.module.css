@@ -2471,6 +2471,25 @@
   font-variant-numeric: tabular-nums;
 }
 .blockDrillName { flex: 1; min-width: 0; word-break: break-word; }
+/* Drag grip on a coach's set drill (reorders within the set). */
+.blockDrillHandle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 0 -4px 0 -4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.5;
+  border-radius: 4px;
+  transition: opacity 0.12s, background 0.12s;
+}
+.blockDrillHandle:hover { opacity: 1; background: rgba(127, 127, 127, 0.18); }
+.blockDrillHandle:active { cursor: grabbing; }
 .blockDrillRemove {
   flex: 0 0 auto;
   border: none;
@@ -2599,11 +2618,12 @@
 .modularBlocks .blockDrill,
 .colModular .blockDrill {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: "num name rm" "env env env";
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "grip num name rm" "env env env env";
   row-gap: 5px;
   container-type: inline-size;
 }
+.modularBlocks .blockDrillHandle, .colModular .blockDrillHandle { grid-area: grip; }
 .modularBlocks .blockDrillNum, .colModular .blockDrillNum { grid-area: num; }
 .modularBlocks .blockDrillName, .colModular .blockDrillName { grid-area: name; }
 .modularBlocks .blockDrillRemove, .colModular .blockDrillRemove { grid-area: rm; }

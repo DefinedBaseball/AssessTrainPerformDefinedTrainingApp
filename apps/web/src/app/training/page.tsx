@@ -58,6 +58,7 @@ import {
   useSortable,
   verticalListSortingStrategy,
   sortableKeyboardCoordinates,
+  arrayMove,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { moveDrillWithinSection, moveSection, shiftBlocksPast } from '@/lib/scheduleReorder';
@@ -3618,7 +3619,7 @@ type BlockViewDrill = { key: string; name: string; movement: boolean; drill: Dri
 
 /** A drill in a block, coloured by the picker it came from: Movement (dark
  *  blue, white type) or Drills (white, black type). */
-function BlockDrillPill({ name, movement, index, onClick, onRemove, children }: {
+function BlockDrillPill({ name, movement, index, onClick, onRemove, children, sortRef, sortStyle, handle }: {
   name: string;
   movement: boolean;
   index: number;
@@ -3626,12 +3627,20 @@ function BlockDrillPill({ name, movement, index, onClick, onRemove, children }: 
   onRemove?: () => void;
   /** Coach view: the environment pickers, between the name and remove. */
   children?: React.ReactNode;
+  /** Drag-to-reorder within the set (coach editors): node ref, the drag
+      transform, and the grip shown before the number. */
+  sortRef?: (el: HTMLElement | null) => void;
+  sortStyle?: React.CSSProperties;
+  handle?: React.ReactNode;
 }) {
   return (
     <div
+      ref={sortRef}
       className={`${styles.blockDrill} ${movement ? styles.blockDrillMove : styles.blockDrillWork} ${onClick ? styles.blockDrillClickable : ''}`}
       onClick={onClick}
+      style={sortStyle}
     >
+      {handle}
       <span className={styles.blockDrillNum}>{index + 1}</span>
       <span className={styles.blockDrillName}>{name}</span>
       {children}
@@ -3825,14 +3834,32 @@ function SetDrills({ tabKey, block, bi, isMovementKey, drillById, onDrillClick, 
 }) {
   const fields = drillOptionFields(tabKey);
   const lists = useDrillOptionLists(!!onEnv);
+  /* Drag a drill up / down within its set. Its own DndContext (nested in the
+     calendar's) so set drills never mix with the Structured section drag.
+     distance:6 keeps a tap opening the demo video. */
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const keyOf = (it: BlockItem) => `${it.ddKey}:${it.drillId}`;
+  const ids = block.map(keyOf);
+  const onDragEnd = (e: DragEndEvent) => {
+    if (!e.over || e.active.id === e.over.id) return;
+    const from = ids.indexOf(String(e.active.id)), to = ids.indexOf(String(e.over.id));
+    if (from < 0 || to < 0) return;
+    editBlock(bi, (b) => arrayMove(b, from, to));
+  };
   return (
+    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+    <SortableContext items={ids} strategy={verticalListSortingStrategy}>
     <div className={styles.blockDrills}>
       {block.length === 0 && <div className={styles.focusBuilderEmpty}>No drills yet</div>}
       {block.map((it, i) => {
         const drill = drillById.get(it.drillId);
         return (
-          <BlockDrillPill
-            key={`${it.ddKey}:${it.drillId}`}
+          <SortableSetDrill
+            key={keyOf(it)}
+            id={keyOf(it)}
             name={drill?.name || 'Drill'}
             movement={isMovementKey(it.ddKey)}
             index={i}
@@ -3858,10 +3885,45 @@ function SetDrills({ tabKey, block, bi, isMovementKey, drillById, onDrillClick, 
                 ))}
               </span>
             )}
-          </BlockDrillPill>
+          </SortableSetDrill>
         );
       })}
     </div>
+    </SortableContext>
+    </DndContext>
+  );
+}
+
+/** A set drill pill with a drag grip (reorders within its set). */
+function SortableSetDrill({ id, ...pill }: React.ComponentProps<typeof BlockDrillPill> & { id: string }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <BlockDrillPill
+      {...pill}
+      sortRef={setNodeRef}
+      sortStyle={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        opacity: isDragging ? 0.6 : undefined,
+        position: isDragging ? 'relative' : undefined,
+        zIndex: isDragging ? 6 : undefined,
+      }}
+      handle={(
+        <button
+          ref={setActivatorNodeRef}
+          {...attributes}
+          {...listeners}
+          type="button"
+          className={styles.blockDrillHandle}
+          onClick={(e) => e.stopPropagation()}
+          title="Drag to reorder within the set"
+          aria-label={`Drag to reorder ${pill.name}`}
+          style={{ touchAction: 'none', cursor: 'grab' }}
+        >
+          <CalGrip size={12} />
+        </button>
+      )}
+    />
   );
 }
 
