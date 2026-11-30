@@ -20,11 +20,17 @@ class CreatePlayerDto {
    the coach's development notes, tab visibility -- stays coach-only, and
    baseball data (metrics, reports, uploads) lives behind coach-only routes
    altogether. Unknown keys are dropped; a value of the wrong type is
-   refused rather than handed to the database. */
+   refused rather than handed to the database.
+
+   parentEmail is COACH-ONLY: that address can sign in to the athlete's
+   account, receives its "forgot password" links, and auto-links a parent
+   account at parent sign-up -- so letting the athlete change it (no
+   password asked) would let anyone holding a signed-in athlete device take
+   the account over. An athlete's save silently drops it. */
 const ATHLETE_TEXT_FIELDS = [
   'firstName', 'lastName', 'positions', 'bats', 'throws', 'birthDate',
   'highSchool', 'clubTeam', 'college', 'professionalTeam', 'collegeCommit',
-  'parentEmail', 'parentPhone', 'playingLevelGoal', 'mainGoal', 'goals', 'longTermGoals',
+  'parentPhone', 'playingLevelGoal', 'mainGoal', 'goals', 'longTermGoals',
   'trainingHistory', 'trainingAvailability', 'otherSports', 'injuryHistory',
 ] as const;
 const ATHLETE_NUMBER_FIELDS = [

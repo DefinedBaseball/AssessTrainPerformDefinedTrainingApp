@@ -24,6 +24,7 @@ import * as express from 'express';
 import * as path from 'path';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { verifyJwt } from './modules/auth/jwt.util';
 
 /**
  * Default origins used in dev when CORS_ORIGINS isn't set. Local web (3000),
@@ -35,6 +36,50 @@ const DEV_DEFAULT_ORIGINS = [
   'http://localhost:3000',
   'http://localhost:19006',
 ];
+
+/* ── Request size limits ──────────────────────────────────────────────
+ * Bodies are read BEFORE the rate limiter and sign-in check run, so one
+ * global 25 MB limit let anyone -- signed in or not -- push a few huge
+ * bodies at login/sign-up/inquiry and run the 512 MB server out of memory.
+ * Now: 1 MB everywhere by default; a bigger allowance only on the routes
+ * that genuinely send big JSON, and only for a request carrying a VALID
+ * sign-in token (checked by signature -- no database hit). Anything else
+ * falls through to the 1 MB parser below and gets a 413.
+ * Videos and CSV/PDF files are multipart uploads with their own per-route
+ * limits, so none of this touches them. */
+const BIG = express.json({ limit: '25mb' });
+const MEDIUM = express.json({ limit: '5mb' });
+const PARTNER = express.json({ limit: '3mb' });
+/** Saved reports (embedded At-Bat spreadsheets) and Data page sets/studies. */
+const BIG_PATHS = ['/api/reports', '/api/analytics/datasets', '/api/studies'];
+/** Emailing a report PDF (sent as base64; the service allows ~15 MB of PDF). */
+const BIG_PATTERNS = [/^\/api\/players\/[^/?]+\/report-email(?:[/?]|$)/];
+/** Images sent as data (logos, photos, post/education images), schedule
+ *  batches, live sessions and video drawings. */
+const MEDIUM_PATHS = [
+  '/api/academy', '/api/auth/photo', '/api/players', '/api/player-photos', '/api/user-photos',
+  '/api/posts', '/api/education', '/api/colleges', '/api/club-teams', '/api/training',
+  '/api/live-sessions', '/api/videos', '/api/games',
+];
+const underAny = (url: string, prefixes: string[]) =>
+  prefixes.some((p) => url === p || url.startsWith(p + '/') || url.startsWith(p + '?'));
+
+function bodyLimits(): express.RequestHandler {
+  return (req, res, next) => {
+    const url = req.originalUrl || req.url;
+    /* Partner deliveries (MOVE etc.) sign in with an API key, checked later by
+       IntegrationKeyGuard; the service itself caps a delivery at ~2 MB. */
+    if (url.startsWith('/api/integrations/') && (req.headers.authorization || req.headers['x-api-key']))
+      return PARTNER(req, res, next);
+    const tier = underAny(url, BIG_PATHS) || BIG_PATTERNS.some((re) => re.test(url)) ? BIG
+      : underAny(url, MEDIUM_PATHS) ? MEDIUM
+      : null;
+    if (!tier) return next();
+    const auth = String(req.headers.authorization || '');
+    const signedIn = auth.toLowerCase().startsWith('bearer ') && !!verifyJwt(auth.slice(7).trim());
+    return signedIn ? tier(req, res, next) : next();
+  };
+}
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -48,8 +93,18 @@ async function bootstrap() {
     // so they're unaffected by these JSON limits.
     bodyParser: false,
   });
-  app.use(express.json({ limit: '25mb' }));
-  app.use(express.urlencoded({ limit: '25mb', extended: true }));
+  app.use(bodyLimits());
+  app.use(express.json({ type: ['application/csp-report', 'application/reports+json'], limit: '64kb' }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ limit: '1mb', extended: true }));
+  /* An oversized body used to surface as a generic 500. Say what happened. */
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === 'entity.too.large') {
+      res.status(413).json({ statusCode: 413, message: 'That’s too large to save in one go. Try a smaller file or fewer items.' });
+      return;
+    }
+    next(err);
+  });
 
   /* Sentry's @sentry/nestjs auto-instruments Express + the Node http
    * module via nestIntegration (registered in Sentry.init above), so

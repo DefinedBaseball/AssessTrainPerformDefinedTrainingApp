@@ -196,7 +196,13 @@ export class VideosController {
   @Post('bunny-presign')
   @Roles('COACH', 'PLAYER')
   @ApiOperation({ summary: 'Create a Bunny video + signed TUS token for direct browser upload' })
-  async bunnyPresign(@Body() dto: { title?: string }) {
+  async bunnyPresign(@Request() req: AuthenticatedRequest, @Body() dto: { title?: string }) {
+    /* Checked before Bunny is touched, so an athlete over the daily limit
+       can't create (or upload into) Bunny video objects. */
+    if (req.user?.role === 'PLAYER') {
+      if (!req.user.playerId) throw new BadRequestException('No athlete profile on this account');
+      await this.videosService.assertAthleteDailyLimit(req.user.playerId);
+    }
     if (!this.bunny.isConfigured()) {
       throw new ServiceUnavailableException(
         'Bunny Stream not configured — use POST /api/videos/upload instead.',
@@ -226,6 +232,7 @@ export class VideosController {
     if (!dto.guid || !BUNNY_GUID.test(dto.guid)) throw new BadRequestException('A valid guid is required');
     if (!dto.playerId) throw new BadRequestException('playerId is required');
     const uploadedById = uploaderFor(req, dto.playerId, dto.uploadedById);
+    if (req.user?.role === 'PLAYER' && uploadedById) await this.videosService.assertAthleteDailyLimit(uploadedById);
 
     const mp4Url = this.bunny.mp4Url(dto.guid);
     const hlsUrl = this.bunny.hlsUrl(dto.guid);
@@ -303,6 +310,7 @@ export class VideosController {
     if (!file) throw new BadRequestException('No video file provided');
     if (!playerId) throw new BadRequestException('playerId is required');
     const uploader = uploaderFor(req, playerId, uploadedById);
+    if (req.user?.role === 'PLAYER' && uploader) await this.videosService.assertAthleteDailyLimit(uploader);
 
     const ext = path.extname(file.originalname) || '.mp4';
     const filename = `${uuid()}${ext}`;

@@ -436,6 +436,8 @@ export async function updateAccount(dto: {
   phone?: string | null;
   position?: string | null;
   email?: string | null;
+  /** Required by the server whenever `email` changes (it's the login). */
+  currentPassword?: string;
 }) {
   return request<AccountProfile>('/auth/account', {
     method: 'PATCH',
@@ -445,15 +447,21 @@ export async function updateAccount(dto: {
 
 /** Change the current user's password (requires the current one). */
 export async function changePassword(currentPassword: string, newPassword: string) {
-  return request<{ ok: boolean }>('/auth/change-password', {
+  /* The server signs out every other device and hands this one a fresh
+     token; keep it, or this device is signed out on its next request. */
+  const res = await request<{ ok: boolean; token?: string }>('/auth/change-password', {
     method: 'POST',
     body: JSON.stringify({ currentPassword, newPassword }),
   });
+  if (res.token) setAuthToken(res.token);
+  return res;
 }
 
 /** Coach sets another account's password (player reset from the athlete
  *  profile, coach reset from Settings → Staff). Primary admin is self-only. */
 export async function setUserPassword(userId: string, newPassword: string) {
+  /* Signs that person out on every device. Never your own account --
+     that goes through changePassword (needs the current password). */
   return request<{ ok: boolean }>(`/auth/users/${userId}/set-password`, {
     method: 'POST',
     body: JSON.stringify({ newPassword }),
@@ -1332,10 +1340,23 @@ export async function uploadVideo(
   try {
     return await uploadVideoDirectToBunny(file, playerId, title, category, uploadedById, onProgress);
   } catch (err) {
+    /* The athlete's daily limit (429) is a real "no" -- don't retry the
+       other way, just show the message. */
+    if ((err as { noFallback?: boolean })?.noFallback) throw err;
     // Bunny not configured (dev → 503) or the direct path errored — fall back
     // to the buffered upload so the action still succeeds (small files / dev).
     console.warn('[uploadVideo] direct Bunny upload unavailable, using buffered fallback:', err);
     return uploadVideoBuffered(file, playerId, title, category, uploadedById, onProgress);
+  }
+}
+
+/** The `message` from a NestJS error body, or `fallback`. */
+async function readApiMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const j = await res.json();
+    return typeof j?.message === 'string' && j.message ? j.message : fallback;
+  } catch {
+    return fallback;
   }
 }
 
@@ -1382,6 +1403,12 @@ async function uploadVideoDirectToBunny(
     headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify({ title }),
   });
+  if (presignRes.status === 429) {
+    const err = new Error(await readApiMessage(presignRes, "You've reached today's video upload limit.")) as Error & { noFallback?: boolean; status?: number };
+    err.noFallback = true;
+    err.status = 429;
+    throw err;
+  }
   if (!presignRes.ok) throw new Error(`bunny-presign ${presignRes.status}`);
   const presign = (await presignRes.json()) as BunnyPresign;
 
@@ -1394,6 +1421,11 @@ async function uploadVideoDirectToBunny(
     headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify({ guid: presign.guid, playerId, title, category, uploadedById }),
   });
+  if (completeRes.status === 429) {
+    const err = new Error(await readApiMessage(completeRes, "You've reached today's video upload limit.")) as Error & { noFallback?: boolean };
+    err.noFallback = true;
+    throw err;
+  }
   if (!completeRes.ok) {
     const body = await completeRes.text();
     throw new Error(`bunny-complete ${completeRes.status}: ${body}`);
@@ -1444,6 +1476,10 @@ async function uploadVideoBuffered(
       if (xhr.status >= 200 && xhr.status < 300) {
         try { resolve(JSON.parse(xhr.responseText)); }
         catch { reject(new Error('Upload succeeded but the response was unreadable')); }
+      } else if (xhr.status === 429) {
+        let msg = "You've reached today's video upload limit.";
+        try { msg = JSON.parse(xhr.responseText).message || msg; } catch { /* keep default */ }
+        reject(new Error(msg));
       } else {
         reject(new Error(`API ${xhr.status}: ${xhr.responseText}`));
       }

@@ -23,15 +23,19 @@ export function ChangeEmailButton({ userId, currentEmail, block }: { userId: str
   const [email, setEmail] = useState(currentEmail || '');
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
+  /* Changing your OWN login email re-asks for your password. */
+  const [pw, setPw] = useState('');
 
   const save = async () => {
     const v = email.trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) { setMsg('Enter a valid email'); return; }
+    if (!isCoach && !pw) { setMsg('Enter your current password'); return; }
     setSaving(true);
     setMsg('');
     try {
       if (isCoach) await api.setUserEmail(userId, v);
-      else await api.updateAccount({ email: v });
+      else await api.updateAccount({ email: v, currentPassword: pw });
+      setPw('');
       setMsg('Email updated.');
       setTimeout(() => { setOpen(false); setMsg(''); }, 1500);
     } catch (e: any) {
@@ -88,6 +92,17 @@ export function ChangeEmailButton({ userId, currentEmail, block }: { userId: str
             style={inputStyle}
             onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
           />
+          {!isCoach && (
+            <input
+              type="password"
+              value={pw}
+              onChange={(e) => setPw(e.target.value)}
+              placeholder="Current password"
+              autoComplete="current-password"
+              style={{ ...inputStyle, width: 170 }}
+              onKeyDown={(e) => { if (e.key === 'Enter') void save(); }}
+            />
+          )}
           <button type="button" style={{ ...btnStyle, background: '#3d8bfd', border: 'none', color: '#fff' }} disabled={saving} onClick={() => void save()}>
             {saving ? 'Saving…' : 'Save'}
           </button>
@@ -101,7 +116,7 @@ export function ChangeEmailButton({ userId, currentEmail, block }: { userId: str
       <button
         type="button"
         style={triggerStyle}
-        onClick={() => { setOpen((o) => !o); setEmail(currentEmail || ''); setMsg(''); }}
+        onClick={() => { setOpen((o) => !o); setEmail(currentEmail || ''); setMsg(''); setPw(''); }}
         title={isCoach ? "Change this player's login email" : 'Change your login email'}
       >
         {open ? 'Cancel' : '✉️ Change Email'}

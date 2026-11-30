@@ -246,10 +246,10 @@ export class AuthController {
   @ApiOperation({ summary: 'Update editable account fields (name, phone, position; email for players)' })
   updateAccount(
     @Req() req: AuthenticatedRequest,
-    @Body() dto: { name?: string | null; phone?: string | null; position?: string | null; email?: string | null },
+    @Body() dto: { name?: string | null; phone?: string | null; position?: string | null; email?: string | null; currentPassword?: string },
   ) {
     /* A parent's name lives on their parent profile, not the account. */
-    const fields = req.user!.role === 'PARENT' ? { email: dto?.email, phone: dto?.phone } : dto;
+    const fields = req.user!.role === 'PARENT' ? { email: dto?.email, phone: dto?.phone, currentPassword: dto?.currentPassword } : dto;
     return this.authService.updateAccount(req.user!.sub, fields);
   }
 

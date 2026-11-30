@@ -310,6 +310,8 @@ function AccountTab({ user, onLogout, isCoach }: { user: any; onLogout: () => vo
   const accountType = isParent ? 'Parent' : !isCoach ? 'Athlete' : isAdmin ? 'Coach Admin' : 'Coach';
   const [profile, setProfile] = useState<api.AccountProfile | null>(null);
   const [email, setEmail] = useState(user.email || '');
+  /* Asked for only when the login email is being changed. */
+  const [emailPw, setEmailPw] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
@@ -340,7 +342,10 @@ function AccountTab({ user, onLogout, isCoach }: { user: any; onLogout: () => vo
       .catch(() => { /* fall back to session values below */ });
   }, []);
 
+  const emailChanging = email.trim().toLowerCase() !== (profile?.email || user.email || '').toLowerCase();
+
   const saveProfile = async () => {
+    if (emailChanging && !emailPw) { setProfileErr('Enter your current password to change your email'); return; }
     setSavingProfile(true);
     setProfileMsg('');
     setProfileErr('');
@@ -352,8 +357,10 @@ function AccountTab({ user, onLogout, isCoach }: { user: any; onLogout: () => vo
         ...(isCoach ? { name: fullName, position } : {}),
         email,
         phone,
+        ...(emailChanging ? { currentPassword: emailPw } : {}),
       });
       setProfile(updated);
+      setEmailPw('');
       // The login email may have changed -- refresh the session so the stored
       // email (and what they sign in with) reflects it.
       await refresh();
@@ -375,9 +382,9 @@ function AccountTab({ user, onLogout, isCoach }: { user: any; onLogout: () => vo
     setSavingPw(true);
     try {
       await api.changePassword(curPw, newPw);
-      setPwMsg('Password changed.');
+      setPwMsg('Password changed. Your other devices were signed out.');
       setCurPw(''); setNewPw(''); setConfirmPw('');
-      setTimeout(() => setPwMsg(''), 2500);
+      setTimeout(() => setPwMsg(''), 4000);
     } catch (e: any) {
       setPwErr(e?.message || 'Could not change password');
     } finally {
@@ -436,6 +443,22 @@ function AccountTab({ user, onLogout, isCoach }: { user: any; onLogout: () => vo
             placeholder="you@example.com"
           />
         </div>
+        {emailChanging && (
+          <div className={styles.row}>
+            <div className={styles.rowLabel}>
+              <span className={styles.rowTitle}>Current password</span>
+              <span className={styles.rowSub}>Needed to change the email you sign in with</span>
+            </div>
+            <input
+              className={styles.input}
+              type="password"
+              autoComplete="current-password"
+              value={emailPw}
+              onChange={(e) => setEmailPw(e.target.value)}
+              placeholder="Current password"
+            />
+          </div>
+        )}
         <div className={styles.row}>
           <div className={styles.rowLabel}>
             <span className={styles.rowTitle}>Account type</span>
@@ -1063,13 +1086,14 @@ function StaffTab() {
           <div className={styles.rowSub}>No coach accounts yet.</div>
         ) : (
           activeCoaches.map((c) => {
-            /* The primary admin's password is self-only (enforced
-               server-side too) — hide the control for everyone else. */
-            const canSetPw = !c.isPrimaryAdmin || c.id === me?.id;
+            /* Never on your own row: your own password and email change in
+               Account, which asks for your current password. The primary
+               admin's are theirs alone. (Both enforced server-side too.) */
+            const canSetPw = c.id !== me?.id && !c.isPrimaryAdmin;
             /* Pause / delete: never yourself, never the primary admin
                (both enforced server-side too). */
             const manageable = c.id !== me?.id && !c.isPrimaryAdmin;
-            const canSetEmail = !c.isPrimaryAdmin || c.id === me?.id;
+            const canSetEmail = c.id !== me?.id && !c.isPrimaryAdmin;
             return (
               <div key={c.id}>
                 <div className={`${styles.row} ${styles.staffRow}`}>

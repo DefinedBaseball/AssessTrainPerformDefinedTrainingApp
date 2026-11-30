@@ -142,8 +142,7 @@ export class JwtAuthGuard implements CanActivate {
     payload.coachLevel = dbUser.coachLevel as CoachLevel | null;
 
     // Parent logins only reach routes explicitly opened to them -- checked
-    // BEFORE the role gate so a parent is refused with 403, never the 401
-    // a role mismatch gives (which would sign them out of the web app).
+    // BEFORE the role gate so a parent gets the parent-specific message.
     if (payload.role === 'PARENT') {
       const parentAllowed = this.reflector.getAllAndOverride<boolean>(PARENT_ALLOWED_KEY, [
         context.getHandler(),
@@ -164,9 +163,14 @@ export class JwtAuthGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
+    /* Signed in, but the wrong kind of account: 403 "Access blocked", not
+       401 -- 401 means "signed out" and is reserved for a missing, expired
+       or revoked sign-in. */
     if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(payload.role)) {
-      throw new UnauthorizedException(
-        `Required role: ${requiredRoles.join(' or ')}, got: ${payload.role}`,
+      throw new ForbiddenException(
+        requiredRoles.length === 1 && requiredRoles[0] === 'COACH'
+          ? 'Access blocked — coaches only.'
+          : 'Access blocked — your account can’t use this.',
       );
     }
 

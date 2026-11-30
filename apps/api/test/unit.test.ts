@@ -23,6 +23,7 @@ import { aggregateDaily } from '../src/modules/analytics/analytics.service';
 import { tmPitchValue, cleanDataSet } from '../src/modules/analytics/player-data';
 import { aggregateForceDecks, aggregateDynamo, aggregateSmartSpeed, dynamoTestCode, dynamoTestLabel, smartSpeedTestCode, weighInLbs, localDay, ianaFromVald, dayAtOffset, matchProfile, cleanFilters, passesTags, AVG_SUFFIX } from '../src/modules/lifting/vald-mapping';
 import { decideRendition, withRendition, isPlay720, describeSource } from '../src/modules/videos/bunny-renditions';
+import { startOfToday } from '../src/modules/videos/day-start';
 import { defaultLiftingConfig, validateLiftingConfig, validateMetrics, LIFTING_CATALOG, mergeCatalog, humanizeMetricKey, humanizeTestCode, validatePlayerIds } from '../src/modules/lifting/lifting-catalog';
 
 interface TestResult {
@@ -871,6 +872,34 @@ async function trackmanPdfTests() {
 
 // ─── Runner ─────────────────────────────────────────────────────────────
 
+async function dayStartTests() {
+  console.log('-- Athlete daily upload window --');
+  await test('startOfToday: academy-zone midnight (Chicago, CST)', () => {
+    // 2026-11-30 15:20:05 UTC = 09:20:05 in Chicago (UTC-6) -> midnight = 06:00 UTC
+    const d = startOfToday('America/Chicago', new Date('2026-11-30T15:20:05.250Z'));
+    assert(d.toISOString() === '2026-11-30T06:00:00.000Z', d.toISOString());
+  });
+  await test('startOfToday: just after local midnight stays on the new day', () => {
+    // 06:00:30 UTC = 00:00:30 Chicago
+    const d = startOfToday('America/Chicago', new Date('2026-11-30T06:00:30.000Z'));
+    assert(d.toISOString() === '2026-11-30T06:00:00.000Z', d.toISOString());
+  });
+  await test('startOfToday: late evening local is still the same local day', () => {
+    // 2026-12-01 05:30 UTC = 2026-11-30 23:30 Chicago -> midnight 2026-11-30 06:00 UTC
+    const d = startOfToday('America/Chicago', new Date('2026-12-01T05:30:00.000Z'));
+    assert(d.toISOString() === '2026-11-30T06:00:00.000Z', d.toISOString());
+  });
+  await test('startOfToday: summer time (Chicago, CDT)', () => {
+    const d = startOfToday('America/Chicago', new Date('2026-07-04T12:00:00.000Z'));
+    assert(d.toISOString() === '2026-07-04T05:00:00.000Z', d.toISOString());
+  });
+  await test('startOfToday: no / bad zone = last 24 hours', () => {
+    const now = new Date('2026-11-30T15:00:00.000Z');
+    assert(startOfToday('', now).toISOString() === '2026-11-29T15:00:00.000Z', 'empty');
+    assert(startOfToday('Not/AZone', now).toISOString() === '2026-11-29T15:00:00.000Z', 'invalid');
+  });
+}
+
 async function run() {
   console.log('Running API unit tests...\n');
 
@@ -882,6 +911,7 @@ async function run() {
   await hittraxParserTests();
   await sendLimiterTests();
   await ownershipTests();
+  await dayStartTests();
   await moveSessionTests();
   await liftingTests();
   await studiesTests();

@@ -340,7 +340,7 @@ export class AuthService {
   /** Update editable account fields (Settings → Account). */
   async updateAccount(
     userId: string,
-    dto: { name?: string | null; phone?: string | null; position?: string | null; email?: string | null },
+    dto: { name?: string | null; phone?: string | null; position?: string | null; email?: string | null; currentPassword?: string },
   ) {
     const data: { name?: string | null; phone?: string | null; position?: string | null; email?: string } = {};
     if (dto.name !== undefined) data.name = dto.name?.trim() || null;
@@ -359,6 +359,12 @@ export class AuthService {
         const existing = await this.prisma.user.findUnique({ where: { email } });
         if (existing && existing.id !== userId)
           throw new ConflictException('That email is already in use');
+        /* The email is the login, so changing it re-asks for the password:
+           a borrowed unlocked device (or a stolen token) can't quietly move
+           the account to an email the owner doesn't control. Not 401 --
+           a wrong password here must not sign the user out. */
+        if (!dto.currentPassword || !(await this.verifyPassword(dto.currentPassword, me.password)))
+          throw new BadRequestException('Enter your current password to change your email');
         data.email = email;
       }
     }
@@ -378,11 +384,26 @@ export class AuthService {
     if (!(await this.verifyPassword(currentPassword || '', user.password)))
       throw new UnauthorizedException('Current password is incorrect');
     const newHash = await this.hashPassword(newPassword);
-    await this.prisma.user.update({
+    /* Every other device is signed out (tokens issued before now stop
+       working); this one carries on with the fresh token returned here. */
+    const updated = await this.prisma.user.update({
       where: { id: userId },
-      data: { password: newHash },
+      data: { password: newHash, sessionsValidAfter: new Date() },
+      include: { player: true },
     });
-    return { ok: true };
+    return { ok: true, token: this.tokenFor(updated) };
+  }
+
+  /** A new sign-in token for an account (after a password change cuts off
+   *  older sessions, the caller's own device keeps working with this). */
+  private tokenFor(user: { id: string; email: string; role: string; coachLevel: string | null; player?: { id: string } | null }) {
+    return signJwt({
+      sub: user.id,
+      email: user.email,
+      role: user.role as JwtPayload['role'],
+      coachLevel: user.coachLevel as CoachLevel | null,
+      playerId: user.player?.id ?? null,
+    });
   }
 
   /** SHA-256 of a reset token. Only the hash is persisted — the raw token
@@ -1024,6 +1045,20 @@ export class AuthService {
       throw new BadRequestException('Access levels apply to coach accounts only');
     if (target.isPrimaryAdmin && actorId !== target.id)
       throw new ForbiddenException('The primary admin’s level cannot be changed by others');
+    /* Never leave the academy without an Admin: demoting the last active
+       one would lock everyone out of Staff, Settings and approvals.
+       (A coach with no level set counts as an Admin.) */
+    const isAdmin = (target.coachLevel || 'ADMIN') === 'ADMIN';
+    if (isAdmin && level !== 'ADMIN') {
+      const otherAdmins = await this.prisma.user.count({
+        where: {
+          role: 'COACH', status: 'ACTIVE', id: { not: target.id },
+          OR: [{ coachLevel: 'ADMIN' }, { coachLevel: null }],
+        },
+      });
+      if (otherAdmins === 0)
+        throw new BadRequestException('This is the only Admin. Make another coach an Admin first.');
+    }
     await this.prisma.user.update({ where: { id: targetUserId }, data: { coachLevel: level } });
     return { ok: true, coachLevel: level };
   }
@@ -1035,6 +1070,11 @@ export class AuthService {
    * (via this route or the self change-password flow).
    */
   async setUserPassword(actor: JwtPayload, targetUserId: string, newPassword: string) {
+    /* Your OWN password changes only in Settings -> Account, which asks for
+       the current one -- otherwise a borrowed signed-in device could reset
+       it here with no password at all. */
+    if (actor.sub === targetUserId)
+      throw new BadRequestException('Change your own password in Settings → Account.');
     AuthService.assertNewPassword(newPassword);
     const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
     if (!target) throw new NotFoundException('User not found');
@@ -1048,9 +1088,11 @@ export class AuthService {
     if (target.isPrimaryAdmin && actor.sub !== target.id)
       throw new ForbiddenException('Only the primary admin can change their own password');
     const hash = await this.hashPassword(newPassword);
+    /* A password reset signs that person out on every device, so whoever
+       had the old password (or a lost phone) loses access straight away. */
     await this.prisma.user.update({
       where: { id: targetUserId },
-      data: { password: hash },
+      data: { password: hash, sessionsValidAfter: new Date() },
     });
     return { ok: true };
   }
@@ -1081,6 +1123,10 @@ export class AuthService {
   }
 
   async setUserEmail(actor: JwtPayload, targetUserId: string, rawEmail: string) {
+    /* Your OWN login email changes only in Settings -> Account, which asks
+       for your current password. */
+    if (actor.sub === targetUserId)
+      throw new BadRequestException('Change your own email in Settings → Account.');
     const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
     if (!target) throw new NotFoundException('User not found');
     /* Any coach may fix an athlete's login email; a coach's email is changed
@@ -1088,6 +1134,9 @@ export class AuthService {
     if (target.role === 'COACH' && actor.sub !== target.id) {
       const actorLevel = actor.role === 'COACH' ? (actor.coachLevel || 'ADMIN') : null;
       if (actorLevel !== 'ADMIN') throw new ForbiddenException('Only admins can change another coach’s email.');
+      /* Matches the password rule: the primary admin's login is theirs alone
+         (an email change + "forgot password" would hand over the account). */
+      if (target.isPrimaryAdmin) throw new ForbiddenException('Only the primary admin can change their own email.');
     }
     const email = rawEmail?.trim().toLowerCase();
     if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))

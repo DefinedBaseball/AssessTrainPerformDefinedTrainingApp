@@ -562,7 +562,19 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
           </div>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>Parent Email</label>
-            <input type="email" className={rs.summaryInput} value={data.parentEmail} onChange={e => update({ parentEmail: e.target.value })} placeholder="parent@example.com" />
+            {/* Coach-only: this address can sign in to the athlete's account
+                and gets its password-reset links (server enforces too). */}
+            {canEditAthleteType ? (
+              <input type="email" className={rs.summaryInput} value={data.parentEmail} onChange={e => update({ parentEmail: e.target.value })} placeholder="parent@example.com" />
+            ) : (
+              <div
+                className={rs.summaryInput}
+                style={{ lineHeight: 'normal', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: 0.75, cursor: 'not-allowed' }}
+                title="Ask your coach to change your parent's email"
+              >
+                {data.parentEmail || <em style={{ color: 'var(--text-muted)' }}>Ask your coach to add it</em>}
+              </div>
+            )}
           </div>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>Parent Phone</label>
@@ -3286,7 +3298,8 @@ export function ReportModal({ player, userId, onClose, onSaved, existingReport, 
           birthDate: summaryData.birthDate || null, highSchool: summaryData.highSchool || null,
           college: summaryData.college.trim() || null,
           professionalTeam: summaryData.professionalTeam.trim() || null,
-          parentEmail: summaryData.parentEmail.trim() || null,
+          /* Coach-only (sign-in + password-reset address); an athlete's save omits it. */
+          ...(isCoachViewer ? { parentEmail: summaryData.parentEmail.trim() || null } : null),
           parentPhone: summaryData.parentPhone.trim() || null,
           clubTeam: summaryData.clubTeam || null,
           pbrNational: summaryData.pbrNational ? parseInt(summaryData.pbrNational) : null,

@@ -1,5 +1,7 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { HttpException, HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AcademyService } from '../academy/academy.service';
+import { startOfToday } from './day-start';
 import { NotificationsService } from '../notifications/notifications.service';
 import { BunnyService } from './bunny.service';
 
@@ -11,7 +13,35 @@ export class VideosService {
     private prisma: PrismaService,
     private notifications: NotificationsService,
     private bunny: BunnyService,
+    private academy: AcademyService,
   ) {}
+
+  /** Most clips an athlete can upload to their own profile in one day. */
+  static readonly ATHLETE_DAILY_UPLOADS = 5;
+
+  /**
+   * Refuse an athlete's upload once they've added ATHLETE_DAILY_UPLOADS
+   * clips today. "Today" starts at midnight in the academy's time zone
+   * (Settings → Academy); with no zone set, the last 24 hours. Only clips
+   * the athlete uploaded count -- a coach adding video to their profile
+   * doesn't use up the athlete's allowance.
+   */
+  async assertAthleteDailyLimit(playerId: string): Promise<void> {
+    const since = startOfToday((await this.academy.get()).timeZone);
+    const count = await this.prisma.video.count({
+      where: { uploadedById: playerId, createdAt: { gte: since } },
+    });
+    if (count >= VideosService.ATHLETE_DAILY_UPLOADS) {
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          message: `You've reached today's limit of ${VideosService.ATHLETE_DAILY_UPLOADS} videos — try again tomorrow.`,
+          code: 'DAILY_VIDEO_LIMIT',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
 
   async create(data: {
     playerId: string;
@@ -204,3 +234,4 @@ export class VideosService {
     return this.prisma.voiceOver.create({ data });
   }
 }
+

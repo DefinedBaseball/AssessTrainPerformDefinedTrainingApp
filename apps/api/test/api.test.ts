@@ -113,7 +113,7 @@ async function run() {
     playerOwnId = data.playerId;
   });
 
-  await test('POST /players as PLAYER returns 401 (role guard)', async () => {
+  await test('POST /players as PLAYER returns 403 (role guard)', async () => {
     const res = await fetch(`${BASE}/players`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${playerToken}` },
@@ -121,16 +121,16 @@ async function run() {
         userId: 'fake', firstName: 'X', lastName: 'Y', positions: 'INF',
       }),
     });
-    assert(res.status === 401, `Expected 401, got ${res.status}`);
+    assert(res.status === 403, `Expected 403, got ${res.status}`);
   });
 
-  await test('POST /leaderboards/recompute as PLAYER returns 401', async () => {
+  await test('POST /leaderboards/recompute as PLAYER returns 403', async () => {
     const res = await fetch(`${BASE}/leaderboards/recompute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${playerToken}` },
       body: '{}',
     });
-    assert(res.status === 401, `Expected 401, got ${res.status}`);
+    assert(res.status === 403, `Expected 403, got ${res.status}`);
   });
 
   await test('POST /auth/login with wrong password fails', async () => {

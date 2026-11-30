@@ -8,6 +8,43 @@
  * no cross-origin/CORS step for normal API calls. */
 const API_PROXY_TARGET = process.env.API_PROXY_TARGET || 'http://localhost:3001';
 
+/* ── Content-Security-Policy, REPORT-ONLY ────────────────────────────────
+ * Lists every place the app may load from or send to. In report-only mode
+ * the browser blocks NOTHING -- it only reports what it would have blocked
+ * to /api/health/csp-report (logged by the API as "CSP would block ...").
+ * Once those logs stay quiet for real use (video upload/playback, PDFs,
+ * Sentry, dictation, iPad recorder), switch the header name to
+ * Content-Security-Policy to enforce it. The payoff: an injected script
+ * could no longer send a stolen login anywhere but this site.
+ *
+ * 'unsafe-inline' scripts stay for now -- Next.js and the theme bootstrap
+ * use inline scripts; removing it needs per-request nonces (a later step).
+ * 'unsafe-eval' only in dev (React dev tooling). */
+const isDev = process.env.NODE_ENV !== 'production';
+const CSP_REPORT_PATH = '/api/health/csp-report';
+const cspDirectives = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://api.fontshare.com",
+  "font-src 'self' data: https://fonts.gstatic.com https://cdn.fontshare.com",
+  "img-src 'self' data: blob: https://*.b-cdn.net",
+  "media-src 'self' blob: https://*.b-cdn.net",
+  /* Bunny: TUS uploads + video status; Sentry goes via the /monitoring tunnel
+     (same origin) but direct ingest is listed in case the tunnel is off. */
+  `connect-src 'self' https://video.bunnycdn.com https://*.b-cdn.net https://*.ingest.sentry.io https://*.ingest.us.sentry.io${isDev ? ' ws: http://localhost:*' : ''}`,
+  "worker-src 'self' blob:",
+  "frame-src 'self' https://iframe.mediadelivery.net",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  `report-uri ${CSP_REPORT_PATH}`,
+  'report-to csp',
+];
+const cspReportOnly = (extra) => ({
+  key: 'Content-Security-Policy-Report-Only',
+  value: [...cspDirectives, ...extra].join('; '),
+});
+
 const nextConfig = {
   /* Image optimization off. The app never uses next/image, but the optimizer
      endpoint (/_next/image) is live by default -- and it is where Next
@@ -25,8 +62,8 @@ const nextConfig = {
 
      /inquiry is left frameable on purpose -- it's the public form meant
      for the Defined Baseball website, which may embed it. Everything else
-     refuses to be framed. No full Content-Security-Policy yet: the app
-     leans on inline styles, and a strict policy needs its own pass. */
+     refuses to be framed. The full Content-Security-Policy runs in
+     report-only mode (see cspDirectives above). */
   async headers() {
     const base = [
       { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -36,14 +73,16 @@ const nextConfig = {
       /* Camera + microphone stay allowed for this site -- live sessions
          record video. Nothing in the app uses location. */
       { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), geolocation=()' },
+      /* Where report-to sends CSP reports (newer browsers; older ones use report-uri). */
+      { key: 'Reporting-Endpoints', value: `csp="${CSP_REPORT_PATH}"` },
     ];
     const noFraming = [
       { key: 'X-Frame-Options', value: 'DENY' },
       { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
     ];
     return [
-      { source: '/inquiry', headers: base },
-      { source: '/((?!inquiry$).*)', headers: [...base, ...noFraming] },
+      { source: '/inquiry', headers: [...base, cspReportOnly([])] },
+      { source: '/((?!inquiry$).*)', headers: [...base, ...noFraming, cspReportOnly(["frame-ancestors 'none'"])] },
     ];
   },
   async rewrites() {
