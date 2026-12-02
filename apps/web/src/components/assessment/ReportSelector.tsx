@@ -16,6 +16,17 @@ export interface ReportSummary {
   createdBy: { id: string; email: string; role: string } | null;
 }
 
+/** One uploaded file (PDF / CSV session) on the report being viewed. */
+export interface ReportSession {
+  id: string;
+  /** e.g. the file name. */
+  label: string;
+  /** e.g. "PDF · Jun 13, 2026 · 27 pitches". */
+  meta?: string;
+  /** Text for the compact chip while this session is picked. */
+  chip?: string;
+}
+
 interface ReportSelectorProps {
   reports: ReportSummary[];
   reportTypes: string[];
@@ -81,6 +92,14 @@ interface ReportSelectorProps {
     rangeLabel: string;
     reports: ReportSummary[];
   }) => void;
+  /** Session tab. When `onSessionSelect` is given, "Filter by" becomes two
+   *  tabs: Date Range (the presets) and Session -- the uploaded files (PDF /
+   *  CSV sessions) on the report being viewed. Picking one shows only that
+   *  file's data; "All sessions" goes back to the whole report. Picking a
+   *  range or another report clears it. Tabs that don't pass it are unchanged. */
+  sessions?: ReportSession[];
+  selectedSessionId?: string | null;
+  onSessionSelect?: (id: string | null) => void;
 }
 
 export function ReportSelector({
@@ -100,8 +119,21 @@ export function ReportSelector({
   shortDate = false,
   preferredTypes,
   onRangeChange,
+  sessions,
+  selectedSessionId = null,
+  onSessionSelect,
 }: ReportSelectorProps) {
   const [open, setOpen] = useState(false);
+  const sessionsEnabled = !!onSessionSelect && !rangeOnly;
+  const activeSession = sessionsEnabled && selectedSessionId
+    ? (sessions ?? []).find((x) => x.id === selectedSessionId) ?? null
+    : null;
+  /* Which "Filter by" tab shows. Opens on Session while one is picked. */
+  const [filterTab, setFilterTab] = useState<'range' | 'session'>('range');
+  useEffect(() => {
+    if (open) setFilterTab(activeSession ? 'session' : 'range');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const dropRef = useRef<HTMLDivElement>(null);
@@ -370,6 +402,8 @@ export function ReportSelector({
      so a single date on the trigger would misrepresent it). */
   const compactChipText = lockLabel
     ? (label || 'Reports')
+    : activeSession
+      ? (activeSession.chip || `Session · ${activeSession.label}`)
     : onRangeChange && aggregateMode !== 'single'
       ? `${activeRangeLabel} · ${matchingReports.length}`
       : (selected
@@ -456,7 +490,9 @@ export function ReportSelector({
                     {/* Aggregating? The bar meta names the window instead of a
                         single report's timestamp — the charts are showing the
                         whole window, so a lone date would be misleading. */}
-                    {onRangeChange && aggregateMode !== 'single'
+                    {activeSession
+                      ? `Session: ${activeSession.label}`
+                      : onRangeChange && aggregateMode !== 'single'
                       ? `${activeRangeLabel} · ${matchingReports.length} report${matchingReports.length !== 1 ? 's' : ''} ${aggregateMode === 'combine' ? 'combined' : 'averaged'}`
                       : (
                         <>
@@ -526,8 +562,87 @@ export function ReportSelector({
           {/* Date-range presets — vertical dropdown list of options. Picks the
               report set used by the rest of the tab (filter by upload date). */}
           <div className={styles.reportSelectorRangeMenu}>
-            <span className={styles.reportSelectorRangeMenuLabel}>Filter by</span>
-            {RANGE_OPTIONS.map(opt => {
+            {sessionsEnabled ? (
+              /* Filter by: [Date Range | Session] -- horizontal tabs. */
+              <div className={styles.reportSelectorFilterHead}>
+                <span className={styles.reportSelectorRangeMenuLabel}>Filter by</span>
+                <div className={styles.reportSelectorFilterTabs} role="tablist" aria-label="Filter by">
+                  {([['range', 'Date Range'], ['session', 'Session']] as const).map(([key, text]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={filterTab === key}
+                      className={`${styles.reportSelectorFilterTab} ${filterTab === key ? styles.reportSelectorFilterTabActive : ''}`}
+                      onClick={(e) => { e.stopPropagation(); setFilterTab(key); setConfirmId(null); }}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <span className={styles.reportSelectorRangeMenuLabel}>Filter by</span>
+            )}
+            {sessionsEnabled && filterTab === 'session' && (
+              <>
+                <div className={styles.reportSelectorSessionScope}>
+                  {selected
+                    ? `Sessions in ${selected.title || selected.reportType?.replace(/_/g, ' ')} · ${formatDate(selected.createdAt)}`
+                    : 'Pick a report below to see its sessions'}
+                </div>
+                {selected && (sessions ?? []).length === 0 && (
+                  <div className={styles.reportSelectorRangeEmpty}>No uploaded files on this report.</div>
+                )}
+                {selected && (sessions ?? []).length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className={`${styles.reportSelectorRangeOption} ${!activeSession ? styles.reportSelectorRangeOptionActive : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSessionSelect!(null);
+                        setOpen(false);
+                      }}
+                    >
+                      <span className={styles.reportSelectorRangeOptionCheck} aria-hidden="true">{!activeSession ? '✓' : ''}</span>
+                      <span className={styles.reportSelectorSessionText}>
+                        <span className={styles.reportSelectorSessionName}>All sessions</span>
+                        <span className={styles.reportSelectorSessionMeta}>
+                          The whole report · {(sessions ?? []).length} file{(sessions ?? []).length !== 1 ? 's' : ''}
+                        </span>
+                      </span>
+                    </button>
+                    {(sessions ?? []).map((sess) => {
+                      const active = activeSession?.id === sess.id;
+                      return (
+                        <button
+                          key={sess.id}
+                          type="button"
+                          className={`${styles.reportSelectorRangeOption} ${active ? styles.reportSelectorRangeOptionActive : ''}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            /* A session is one file on ONE report: pin
+                               single-report view on the report shown. */
+                            setManualPick(true);
+                            onSessionSelect!(sess.id);
+                            setOpen(false);
+                            setConfirmId(null);
+                          }}
+                        >
+                          <span className={styles.reportSelectorRangeOptionCheck} aria-hidden="true">{active ? '✓' : ''}</span>
+                          <span className={styles.reportSelectorSessionText}>
+                            <span className={styles.reportSelectorSessionName}>{sess.label}</span>
+                            {sess.meta && <span className={styles.reportSelectorSessionMeta}>{sess.meta}</span>}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </>
+            )}
+            {(!sessionsEnabled || filterTab === 'range') && RANGE_OPTIONS.map(opt => {
               const active = dateRange === opt.key;
               return (
                 <button
@@ -540,6 +655,8 @@ export function ReportSelector({
                     // Picking a range preset re-enters window mode — a prior
                     // manual row pick no longer pins single-report view.
                     setManualPick(false);
+                    // ...and goes back to the whole report (no single session).
+                    onSessionSelect?.(null);
                     setConfirmId(null);
                     /* "Last Report" means "snap to the newest" by definition.
                        The auto-select effect used to do that implicitly, by
@@ -590,6 +707,8 @@ export function ReportSelector({
                     // Manual pick pins single-report mode (even for a report
                     // outside the current window) until a range is chosen.
                     setManualPick(true);
+                    // A report row = that whole report (no single session).
+                    onSessionSelect?.(null);
                     onSelect(r);
                     setOpen(false);
                     setConfirmId(null);

@@ -46,10 +46,11 @@ export default function SettingsPage() {
     if (!isLoading && !user) router.replace('/login');
   }, [isLoading, user, router]);
 
-  /* Deep link: /settings?tab=lifting (the Lifting page's "Edit layout"). */
+  /* Deep links: /settings?tab=lifting (the Lifting page's "Edit layout"),
+     /settings?tab=integrations (an emailed report that needs attention). */
   useEffect(() => {
     const want = new URLSearchParams(window.location.search).get('tab');
-    if (want === 'lifting') setTab('lifting');
+    if (want === 'lifting' || want === 'integrations') setTab(want);
   }, []);
 
   if (isLoading || !user) return null;

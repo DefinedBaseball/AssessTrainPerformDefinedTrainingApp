@@ -221,15 +221,13 @@ export function ReportUploadsDialog({
           setCsvResults(prev => ({ ...prev, [slot.key]: { status: 'success', message: `${parsed.atBats.length} at-bats parsed with ${pitches} total pitches`, rows: parsed.atBats.length } }));
           continue;
         }
-        if (slot.kind === 'pdf') {
-          const result = await api.uploadTrackmanPdf(files[0], userId, player.id);
-          merged[slot.key] = { vendor: slot.vendor, rows: result.totalRows, metrics: result.metricsCreated, uploadId: result.uploadId, pdf: true };
-          setCsvResults(prev => ({ ...prev, [slot.key]: { status: 'success', message: `${result.metricsCreated} metrics from ${result.totalRows} pitches (${result.pitchTypes.join(', ')})`, rows: result.totalRows, metrics: result.metricsCreated } }));
-          continue;
-        }
+        /* TrackMan session-report PDFs upload one by one like CSVs and are
+           appended beside the PDFs already on the report (multi slot). */
         const uploaded: ExistingFile[] = [];
         for (const file of files) {
-          const result = await api.uploadCSV(file, userId, SOURCE_BY_VENDOR[slot.vendor], player.id);
+          const result = slot.kind === 'pdf'
+            ? await api.uploadTrackmanPdf(file, userId, player.id)
+            : await api.uploadCSV(file, userId, SOURCE_BY_VENDOR[slot.vendor], player.id);
           uploaded.push({ name: file.name, uploadId: result.uploadId, rows: result.totalRows, metrics: result.metricsCreated });
         }
         /* Multi-file slots append to what the coach kept; single-file
@@ -244,6 +242,7 @@ export function ReportUploadsDialog({
               uploadId: all[0]?.uploadId,
               rows: all.reduce((s, f) => s + (f.rows || 0), 0),
               metrics: all.reduce((s, f) => s + (f.metrics || 0), 0),
+              ...(slot.kind === 'pdf' ? { pdf: true } : {}),
             }
           : { vendor: slot.vendor, uploadId: uploaded[0]?.uploadId, rows: uploaded[0]?.rows, metrics: uploaded[0]?.metrics };
         const rows = uploaded.reduce((s, r) => s + (r.rows || 0), 0);

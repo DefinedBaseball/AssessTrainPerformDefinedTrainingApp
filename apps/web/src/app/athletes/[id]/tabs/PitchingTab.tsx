@@ -31,7 +31,9 @@ import { bundleVideos } from '@/lib/video-titles';
 import { usePdfExport } from '@/components/PdfExportDialog';
 import { CustomCharts } from '@/components/CustomCharts';
 import { LiveAtBatsList } from '@/components/LiveAtBatsList';
-import { TabBarActions } from '@/components/assessment';
+import { TabBarActions, type ReportSession } from '@/components/assessment';
+import { existingFilesOf } from '../report-uploads';
+import { tzOpt } from '@/lib/academy';
 import { avgTilt, avgSpinEfficiency } from '@/lib/pitchTilt';
 
 /** Tracks whether the viewport is at phone width (≤ breakpoint px).
@@ -1138,6 +1140,68 @@ export function PitchingTab({
     [selectedReport, latestPitching],
   );
 
+  /* ── Session filter (the report dropdown's "Session" tab) ──
+     Each TrackMan file on the report -- CSV or Session Report PDF, uploaded
+     or emailed -- is a session. Picking one shows only that file's pitches;
+     null = the whole report. Cleared whenever another report is shown. */
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const viewedReportId = (selectedReport ?? latestPitching)?.id ?? null;
+  useEffect(() => { setSessionId(null); }, [viewedReportId]);
+  const sessionFiles = useMemo(() => {
+    const r = selectedReport ?? latestPitching;
+    if (!r?.content) return [] as { uploadId: string; name?: string; rows?: number; kind: 'CSV' | 'PDF'; emailed: boolean }[];
+    try {
+      const up = JSON.parse(r.content)?.csvUploads ?? {};
+      const files = (slot: unknown, kind: 'CSV' | 'PDF') => existingFilesOf((slot as any) || null)
+        .filter((f) => f.uploadId)
+        .map((f) => ({ uploadId: f.uploadId, name: f.name, rows: f.rows, kind, emailed: (f as any).via === 'email' }));
+      return [...files(up.trackman, 'CSV'), ...files(up.trackman_pdf, 'PDF')];
+    } catch {
+      return [];
+    }
+  }, [selectedReport, latestPitching]);
+  /* When each file's session happened + when it was uploaded (one call). */
+  const [sessionDates, setSessionDates] = useState<Record<string, api.UploadSessionInfo>>({});
+  const sessionKey = sessionFiles.map((f) => f.uploadId).join(',');
+  useEffect(() => {
+    if (!player?.id || !sessionKey) { setSessionDates({}); return; }
+    let cancelled = false;
+    api.getUploadSessions(player.id, sessionKey.split(','))
+      .then((rows) => { if (!cancelled) setSessionDates(Object.fromEntries(rows.map((r) => [r.uploadId, r]))); })
+      .catch(() => { if (!cancelled) setSessionDates({}); });
+    return () => { cancelled = true; };
+  }, [player?.id, sessionKey]);
+  const sessionOptions = useMemo<ReportSession[]>(() => {
+    const day = (iso: string | null | undefined, short = false) => (iso
+      ? new Date(iso).toLocaleDateString('en-US', short
+        ? { ...tzOpt(), month: 'short', day: 'numeric' }
+        : { ...tzOpt(), month: 'short', day: 'numeric', year: 'numeric' })
+      : null);
+    return sessionFiles.map((f) => {
+      const info = sessionDates[f.uploadId];
+      const played = day(info?.firstAt);
+      const uploaded = day(info?.uploadedAt);
+      const bits = [
+        `TrackMan ${f.kind}`,
+        played,
+        f.rows != null ? `${f.rows} pitch${f.rows === 1 ? '' : 'es'}` : null,
+        f.emailed ? 'emailed' : null,
+        uploaded && uploaded !== played ? `uploaded ${uploaded}` : null,
+      ].filter(Boolean);
+      return {
+        id: f.uploadId,
+        label: f.name || `TrackMan ${f.kind}`,
+        meta: bits.join(' · '),
+        chip: `Session · ${day(info?.firstAt, true) ?? f.kind}`,
+      };
+    });
+  }, [sessionFiles, sessionDates]);
+  /* The ids the pitch fetch uses: one session, or the whole report. */
+  const viewUploadIds = useMemo(
+    () => (sessionId && reportUploadIds.includes(sessionId) ? [sessionId] : reportUploadIds),
+    [sessionId, reportUploadIds],
+  );
+
   /* ── Big One: time-range aggregation state ──
      The ReportSelector reports the active window via onRangeChange:
        single  → classic one-report view (all pre-existing behavior)
@@ -1245,17 +1309,18 @@ export function PitchingTab({
         .finally(() => setLoading(false));
       return;
     }
-    if (activePitchingReport && reportUploadIds.length === 0) {
+    if (activePitchingReport && viewUploadIds.length === 0) {
       setPitches([]);
       setLoading(false);
       return;
     }
-    const opts = reportUploadIds.length > 0 ? { uploadIds: reportUploadIds } : undefined;
+    // One session picked (Session tab) → just that file; else the whole report.
+    const opts = viewUploadIds.length > 0 ? { uploadIds: viewUploadIds } : undefined;
     api.getTrackmanPitches(player.id, opts)
       .then(data => setPitches(data))
       .catch(() => setPitches([]))
       .finally(() => setLoading(false));
-  }, [player?.id, refreshKey, reportUploadIds, activePitchingReport, aggregating, aggUploadIds]);
+  }, [player?.id, refreshKey, viewUploadIds, activePitchingReport, aggregating, aggUploadIds]);
 
   const hasPitchData = pitches.length > 0;
 
@@ -1612,6 +1677,9 @@ export function PitchingTab({
                   onEdit={onEditReport}
                   onDownload={(r) => pdfExport.open([r])}
                   onRangeChange={handleRangeChange}
+                  sessions={sessionOptions}
+                  selectedSessionId={sessionId}
+                  onSessionSelect={setSessionId}
                 />
               </div>
             </div>

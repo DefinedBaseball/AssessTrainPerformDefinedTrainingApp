@@ -24,6 +24,9 @@ import { tmPitchValue, cleanDataSet } from '../src/modules/analytics/player-data
 import { aggregateForceDecks, aggregateDynamo, aggregateSmartSpeed, dynamoTestCode, dynamoTestLabel, smartSpeedTestCode, weighInLbs, localDay, ianaFromVald, dayAtOffset, matchProfile, cleanFilters, passesTags, AVG_SUFFIX } from '../src/modules/lifting/vald-mapping';
 import { decideRendition, withRendition, isPlay720, describeSource } from '../src/modules/videos/bunny-renditions';
 import { startOfToday } from '../src/modules/videos/day-start';
+import { verifyWebhookSignature, senderVerdict, bareAddress, displayName, reportFileKind, addressedToInbox, slotFiles, addPdfToSlot } from '../src/modules/integrations/inbox/inbox-core';
+import { readTrackmanHeader, parseTrackmanDate, normName } from '../src/modules/uploads/parsers/trackman-pdf-header';
+import { createHmac } from 'crypto';
 import { defaultLiftingConfig, validateLiftingConfig, validateMetrics, LIFTING_CATALOG, mergeCatalog, humanizeMetricKey, humanizeTestCode, validatePlayerIds } from '../src/modules/lifting/lifting-catalog';
 
 interface TestResult {
@@ -900,6 +903,100 @@ async function dayStartTests() {
   });
 }
 
+async function inboxTests() {
+  console.log('-- Email inbox --');
+  const key = Buffer.from('a-test-signing-key-32-bytes-long!!');
+  const secret = 'whsec_' + key.toString('base64');
+  const body = '{"type":"email.received","data":{"email_id":"e1"}}';
+  const sign = (id: string, ts: string, b: string) => 'v1,' + createHmac('sha256', key).update(`${id}.${ts}.${b}`).digest('base64');
+  const now = 1_800_000_000;
+  await test('webhook signature: valid passes', () => {
+    assert(verifyWebhookSignature(secret, { id: 'msg_1', timestamp: String(now), signature: sign('msg_1', String(now), body) }, body, now), 'should pass');
+  });
+  await test('webhook signature: rotated keys (space-separated) pass', () => {
+    const sig = 'v1,AAAA ' + sign('msg_1', String(now), body);
+    assert(verifyWebhookSignature(secret, { id: 'msg_1', timestamp: String(now), signature: sig }, body, now), 'should pass');
+  });
+  await test('webhook signature: tampered body / wrong id / old timestamp / no secret fail', () => {
+    const sig = sign('msg_1', String(now), body);
+    assert(!verifyWebhookSignature(secret, { id: 'msg_1', timestamp: String(now), signature: sig }, body + ' ', now), 'body');
+    assert(!verifyWebhookSignature(secret, { id: 'msg_2', timestamp: String(now), signature: sig }, body, now), 'id');
+    assert(!verifyWebhookSignature(secret, { id: 'msg_1', timestamp: String(now), signature: sig }, body, now + 600), 'replay');
+    assert(!verifyWebhookSignature('', { id: 'msg_1', timestamp: String(now), signature: sig }, body, now), 'no secret');
+    assert(!verifyWebhookSignature(secret, { id: 'msg_1', timestamp: String(now), signature: 'v1,' }, body, now), 'empty sig');
+  });
+  await test('sender: must be allowed AND verified', () => {
+    const allowed = new Set(['coach@definedbaseball.com']);
+    assert(senderVerdict('coach@definedbaseball.com', allowed, { dkim: 'pass' }).ok, 'allowed + dkim');
+    assert(!senderVerdict('coach@definedbaseball.com', allowed, { dkim: 'fail', spf: 'fail', dmarc: 'fail' }).ok, 'spoofed');
+    assert(!senderVerdict('coach@definedbaseball.com', allowed, null).ok, 'no auth info');
+    assert(!senderVerdict('stranger@x.com', allowed, { dkim: 'pass' }).ok, 'not allowed');
+  });
+  await test('addresses, names, file kinds', () => {
+    assertEqual(bareAddress('Connor <Connor@DefinedBaseball.com>'), 'connor@definedbaseball.com', 'bare');
+    assertEqual(displayName('"Connor Olson" <c@x.com>'), 'Connor Olson', 'display');
+    assertEqual(reportFileKind('Report.PDF', ''), 'pdf', 'pdf by name');
+    assertEqual(reportFileKind('x.bin', 'application/pdf'), 'pdf', 'pdf by type');
+    assertEqual(reportFileKind('data.csv', ''), 'csv', 'csv');
+    assertEqual(reportFileKind('photo.jpg', 'image/jpeg'), null, 'other');
+    assert(addressedToInbox(['TrackMan <trackman@abc.resend.app>'], ['trackman@abc.resend.app']), 'to inbox');
+    assert(!addressedToInbox(['other@abc.resend.app'], ['trackman@abc.resend.app']), 'other address');
+    assert(addressedToInbox(['anything@abc.resend.app'], []), 'no filter = any');
+  });
+  await test('TrackMan date formats', () => {
+    assertEqual(parseTrackmanDate('13 Jun 2026'), '2026-06-13', 'd Mon yyyy');
+    assertEqual(parseTrackmanDate('June 13, 2026'), '2026-06-13', 'Month d, yyyy');
+    assertEqual(parseTrackmanDate('Sept 3 2026'), '2026-09-03', 'Sept');
+    assertEqual(parseTrackmanDate('2026-06-13'), '2026-06-13', 'iso');
+    assertEqual(parseTrackmanDate('6/13/2026'), '2026-06-13', 'us');
+    assertEqual(parseTrackmanDate('31 Feb 2026'), null, 'impossible');
+    assertEqual(parseTrackmanDate('Pitching practice'), null, 'text');
+  });
+  await test('TrackMan header: athlete, session type, date', () => {
+    const it = (x: number, y: number, t: string, w: number) => ({ x, y, t, w, h: 9 });
+    const page = { items: [
+      it(7, 14, 'Defined Baseball Academy', 120),
+      it(7, 29, 'Connor Olson', 62), it(96, 29, 'Pitching practice', 58), it(161, 29, '13 Jun 2026', 50),
+      it(460, 55, 'Total:', 20), it(480, 59, '27', 10),
+    ], dots: [], lines: [] };
+    const h = readTrackmanHeader([page]);
+    assertEqual(h.athleteName, 'Connor Olson', 'name');
+    assertEqual(h.sessionType, 'Pitching practice', 'type');
+    assertEqual(h.sessionDate, '2026-06-13', 'date');
+    // Word-by-word items join back into phrases.
+    const split = { items: [
+      it(7, 14, 'Defined Baseball Academy', 120),
+      it(7, 29, 'Jack', 20), it(29, 29, 'Harrington', 48), it(110, 29, 'Bullpen', 34), it(170, 29, 'Jun 2, 2026', 48),
+    ], dots: [], lines: [] };
+    const h2 = readTrackmanHeader([split]);
+    assertEqual(h2.athleteName, 'Jack Harrington', 'joined name');
+    assertEqual(h2.sessionDate, '2026-06-02', 'date 2');
+    assertEqual(readTrackmanHeader([{ items: [], dots: [], lines: [] }]).athleteName, null, 'empty');
+  });
+  await test('report PDF slot: keep both (old single, multi, empty)', () => {
+    const f = { name: 'new.pdf', uploadId: 'u-new', rows: 27, metrics: 34, via: 'email' };
+    const fromEmpty = addPdfToSlot(undefined, f);
+    assertEqual(fromEmpty.files.length, 1, 'empty -> 1');
+    assertEqual(fromEmpty.uploadIds.join(','), 'u-new', 'ids');
+    const single = { vendor: 'TrackMan', uploadId: 'u-old', rows: 20, metrics: 25, pdf: true };
+    const both = addPdfToSlot(single, f);
+    assertEqual(both.uploadIds.join(','), 'u-old,u-new', 'old kept, new added');
+    assertEqual(both.rows, 47, 'rows summed');
+    assertEqual(both.uploadId, 'u-old', 'first stays first');
+    const three = addPdfToSlot(both, { name: 'c.pdf', uploadId: 'u-3', rows: 1, metrics: 1 });
+    assertEqual(three.files.length, 3, 'multi -> 3');
+    assertEqual(addPdfToSlot(three, f).files.length, 3, 'same upload not added twice');
+    assertEqual(slotFiles({ uploadIds: ['a', '', 'b'] }).map((x) => x.uploadId).join(','), 'a,b', 'id list shape');
+    assertEqual(slotFiles(null).length, 0, 'nothing');
+  });
+  await test('name matching is loose on case, accents, punctuation, Last, First', () => {
+    assertEqual(normName('Connor Olson'), normName('  connor   OLSON '), 'case/space');
+    assertEqual(normName('José Peña'), 'jose pena', 'accents');
+    assertEqual(normName("O'Brien, Liam"), 'liam obrien', 'last, first');
+    assertEqual(normName('Smith-Jones Kai'), 'smith jones kai', 'hyphen');
+  });
+}
+
 async function run() {
   console.log('Running API unit tests...\n');
 
@@ -912,6 +1009,7 @@ async function run() {
   await sendLimiterTests();
   await ownershipTests();
   await dayStartTests();
+  await inboxTests();
   await moveSessionTests();
   await liftingTests();
   await studiesTests();

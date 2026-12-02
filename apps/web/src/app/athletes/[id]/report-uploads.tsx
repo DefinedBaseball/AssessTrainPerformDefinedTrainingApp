@@ -60,7 +60,9 @@ export const REPORT_CSV_SLOTS: Record<string, CsvSlot[]> = {
   //    export they have on hand.
   PITCHING: [
     { key: 'trackman', label: 'Pitch Data', subtitle: 'TrackMan CSV', vendor: 'TrackMan', kind: 'csv', multi: true },
-    { key: 'trackman_pdf', label: 'Pitch Data', subtitle: 'TrackMan Session Report', vendor: 'TrackMan', kind: 'pdf' },
+    /* Multi: several session reports can sit on one report (e.g. PDFs
+       emailed in -- each is kept beside the others, never replaced). */
+    { key: 'trackman_pdf', label: 'Pitch Data', subtitle: 'TrackMan Session Report', vendor: 'TrackMan', kind: 'pdf', multi: true },
   ],
   /* INFIELD uses a dedicated form — no CSV slots */
   /* OUTFIELD uses a dedicated form — no CSV slots */

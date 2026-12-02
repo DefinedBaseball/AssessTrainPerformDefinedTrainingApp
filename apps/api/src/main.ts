@@ -93,6 +93,13 @@ async function bootstrap() {
     // so they're unaffected by these JSON limits.
     bodyParser: false,
   });
+  /* Resend's inbox webhook is verified against the RAW body (re-serialised
+     JSON wouldn't match the signature), so keep the bytes. Small: it only
+     carries the email's metadata, never the attachments. */
+  app.use('/api/integrations/inbox/webhook', express.json({
+    limit: '256kb',
+    verify: (req: any, _res, buf) => { req.rawBody = buf; },
+  }));
   app.use(bodyLimits());
   app.use(express.json({ type: ['application/csp-report', 'application/reports+json'], limit: '64kb' }));
   app.use(express.json({ limit: '1mb' }));

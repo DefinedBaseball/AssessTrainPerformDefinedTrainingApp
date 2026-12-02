@@ -194,9 +194,11 @@ export class IntegrationsService {
   }
 
   /** Admin: the saved "outside account = athlete" links. */
-  async listLinks(provider = MOVE_PROVIDER) {
+  /** Saved links -- MOVE accounts and names on emailed TrackMan reports
+   *  (or just one provider when asked). */
+  async listLinks(provider?: string) {
     const rows = await this.prisma.integrationAthleteLink.findMany({
-      where: { provider },
+      where: provider ? { provider } : { provider: { in: [MOVE_PROVIDER, 'trackman-email'] } },
       orderBy: { createdAt: 'desc' },
       select: { id: true, provider: true, externalRef: true, createdAt: true, player: { select: { id: true, firstName: true, lastName: true } } },
     });

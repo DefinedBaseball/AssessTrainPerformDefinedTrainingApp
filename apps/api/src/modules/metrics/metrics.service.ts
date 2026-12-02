@@ -211,6 +211,37 @@ export class MetricsService {
    * Get all Trackman pitch-level data for a player.
    * Returns parsed rawData for each pitch for visualization.
    */
+  /**
+   * One row per uploaded file (the report dropdown's Session tab): when the
+   * session happened (first / last data point) and when the file was
+   * uploaded. Only files with data on THIS athlete are returned, so another
+   * athlete's upload ids reveal nothing.
+   */
+  async getUploadSessions(playerId: string, uploadIds: string[]) {
+    const ids = [...new Set(uploadIds)].slice(0, 200);
+    if (!ids.length) return [];
+    const grouped = await this.prisma.metric.groupBy({
+      by: ['uploadId'],
+      where: { playerId, uploadId: { in: ids } },
+      _min: { recordedAt: true },
+      _max: { recordedAt: true },
+    });
+    const found = grouped.map((g) => g.uploadId).filter((id): id is string => !!id);
+    const uploads = found.length
+      ? await this.prisma.csvUpload.findMany({ where: { id: { in: found } }, select: { id: true, createdAt: true, source: true } })
+      : [];
+    const byId = new Map(uploads.map((u) => [u.id, u]));
+    return grouped
+      .filter((g) => g.uploadId)
+      .map((g) => ({
+        uploadId: g.uploadId as string,
+        firstAt: g._min.recordedAt,
+        lastAt: g._max.recordedAt,
+        uploadedAt: byId.get(g.uploadId as string)?.createdAt ?? null,
+        source: byId.get(g.uploadId as string)?.source ?? null,
+      }));
+  }
+
   async getTrackmanPitches(playerId: string, options?: { from?: string; to?: string; uploadIds?: string[] }) {
     const where: any = { playerId, source: 'TRACKMAN', metricType: 'trackman_pitch' };
     if (options?.uploadIds?.length) {

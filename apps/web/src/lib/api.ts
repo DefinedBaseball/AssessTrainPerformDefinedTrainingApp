@@ -1139,6 +1139,16 @@ export async function getTrackmanPitches(playerId: string, opts?: { from?: strin
   return request<TrackmanPitch[]>(`/players/${playerId}/metrics/trackman-pitches${qs}`);
 }
 
+/** One uploaded file on a report: when its session happened (first / last
+ *  data point) and when it was uploaded. */
+export interface UploadSessionInfo {
+  uploadId: string; firstAt: string | null; lastAt: string | null; uploadedAt: string | null; source: string | null;
+}
+export async function getUploadSessions(playerId: string, uploadIds: string[]) {
+  if (!uploadIds.length) return [] as UploadSessionInfo[];
+  return request<UploadSessionInfo[]>(`/players/${playerId}/metrics/upload-sessions?uploadIds=${encodeURIComponent(uploadIds.join(','))}`);
+}
+
 // ---- CSV Uploads ----
 
 export async function uploadCSV(file: File, uploadedById: string, source?: string, playerId?: string): Promise<CsvUploadResult> {
@@ -2428,6 +2438,65 @@ export async function getIntegrationLinks() {
 }
 export async function removeIntegrationLink(id: string) {
   return request<{ ok: true }>(`/integrations/links/${id}`, { method: 'DELETE' });
+}
+
+/* ── Email inbox: TrackMan reports emailed to the app (Admin) ── */
+export interface InboxEmailResult {
+  athleteName?: string | null; sessionDate?: string | null; sessionType?: string | null;
+  athlete?: string; matchedBy?: 'link' | 'name'; pitches?: number; createdReport?: boolean; date?: string;
+  reason?: string; error?: string; note?: string;
+  /** Placed, but the athlete's Pitching tab is hidden (not marked P / eye-toggled off). */
+  warning?: string;
+}
+export interface InboxEmailRow {
+  id: string; fromAddress: string; fromName: string | null; subject: string | null; receivedAt: string;
+  /** received | processing | processed | unmatched | held | duplicate | ignored | error */
+  status: string;
+  filename: string | null; fileSize: number | null; athleteName: string | null; sessionDate: string | null;
+  playerId: string | null; reportId: string | null; result: InboxEmailResult; processedAt: string | null;
+}
+export interface InboxOverview {
+  configured: boolean; webhookReady: boolean; apiKeyReady: boolean;
+  /** The address(es) coaches send reports to. */
+  addresses: string[];
+  /** Always allowed: every active coach's login email. */
+  coachSenders: string[];
+  /** Extra senders an Admin allowed (e.g. TrackMan's own address). */
+  extraSenders: string[];
+  emails: InboxEmailRow[];
+}
+export async function getInbox() {
+  return request<InboxOverview>('/integrations/inbox');
+}
+/** "The name on these reports is this athlete" -- remembered; waiting emails are retried. */
+export async function linkInboxEmail(id: string, playerId: string) {
+  return request<InboxEmailRow>(`/integrations/inbox/${id}/link`, { method: 'POST', body: JSON.stringify({ playerId }) });
+}
+export async function allowInboxSender(id: string) {
+  return request<InboxEmailRow>(`/integrations/inbox/${id}/allow-sender`, { method: 'POST' });
+}
+export async function processInboxEmail(id: string) {
+  return request<InboxEmailRow>(`/integrations/inbox/${id}/process`, { method: 'POST' });
+}
+export async function removeInboxSender(email: string) {
+  return request<{ ok: true }>('/integrations/inbox/senders/remove', { method: 'POST', body: JSON.stringify({ email }) });
+}
+/** Try the inbox with a PDF, as if this admin had emailed it. */
+export async function testInboxUpload(file: File): Promise<InboxEmailRow> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const token = getAuthToken();
+  const res = await fetch('/api/integrations/inbox/test/upload', {
+    method: 'POST',
+    body: formData,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    let msg = 'Upload failed';
+    try { msg = (await res.json()).message || msg; } catch { /* keep default */ }
+    throw new Error(msg);
+  }
+  return res.json();
 }
 /** A MOVE catch's 3D glove path: positions in metres (y = up), t in
  *  seconds; ta / contact / stick are sample indexes (approach start, ball

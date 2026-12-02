@@ -12,7 +12,7 @@ export { VideoPlayerModal } from './VideoPlayerModal';
 export { CsvImportBanner } from './CsvImportBanner';
 export { ReportHistory } from './ReportHistory';
 export { ReportSelector } from './ReportSelector';
-export type { ReportSummary as ReportSelectorReport } from './ReportSelector';
+export type { ReportSummary as ReportSelectorReport, ReportSession } from './ReportSelector';
 export { DownloadPdfButton } from './DownloadPdfButton';
 export { AddReportButton } from './AddReportButton';
 export { EditProfileButton } from './EditProfileButton';

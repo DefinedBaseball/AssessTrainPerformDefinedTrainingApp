@@ -969,6 +969,46 @@ model IntegrationAthleteLink {
   @@index([playerId])
 }
 
+/// A report emailed to the app's inbox (Resend Inbound). One row per
+/// attached file (an email with no PDF gets one "ignored" row). The file is
+/// kept so "Process again" works after Resend's download links expire.
+/// Flow: received -> processed (on a report) | unmatched (no athlete with the
+/// name printed on the report) | held (sender not allowed / not verified) |
+/// duplicate (same file already added) | ignored (nothing usable) | error.
+model InboundEmail {
+  id          String    @id @default(uuid())
+  /// Resend email id, plus ":<attachment id>" -- a re-sent webhook is ignored.
+  providerId  String    @unique
+  emailId     String
+  fromAddress String
+  fromName    String?
+  toAddress   String?
+  subject     String?
+  receivedAt  DateTime
+  status      String
+  filename    String?
+  contentType String?
+  fileSize    Int?
+  /// sha256 of the file -- the same report sent twice is only added once.
+  fileHash    String?
+  fileData    Bytes?
+  /// Read off the report itself.
+  athleteName String?
+  sessionDate String?
+  /// Where it went (no FK: the log outlives deletions).
+  playerId    String?
+  reportId    String?
+  uploadId    String?
+  /// JSON summary, or the reason it wasn't placed.
+  result      String?
+  processedAt DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([emailId])
+  @@index([status, createdAt])
+  @@index([createdAt])
+}
+
 model CalendarChangeLog {
   id   String @id @default(uuid())
   /// "APPLY" (copied one athlete's calendar onto others) | "CLEAR".

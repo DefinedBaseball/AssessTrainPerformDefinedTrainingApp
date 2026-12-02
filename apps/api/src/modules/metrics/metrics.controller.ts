@@ -142,6 +142,22 @@ export class MetricsController {
     });
   }
 
+  @Get('upload-sessions')
+  @Roles('COACH', 'PLAYER', 'PARENT')
+  @ParentAllowed() // linked parents read (ownership-checked)
+  @ApiOperation({ summary: "When each uploaded file's session happened + when it was uploaded (ownership-checked)" })
+  getUploadSessions(
+    @Request() req: AuthenticatedRequest,
+    @Param('playerId') playerId: string,
+    @Query('uploadIds') uploadIds?: string,
+  ) {
+    assertPlayerOwnership(req, playerId);
+    return this.metricsService.getUploadSessions(
+      playerId,
+      uploadIds ? uploadIds.split(',').map(s => s.trim()).filter(Boolean) : [],
+    );
+  }
+
   @Get('batted-ball-summary')
   @Roles('COACH', 'PLAYER', 'PARENT')
   @ParentAllowed() // linked parents read (ownership-checked)

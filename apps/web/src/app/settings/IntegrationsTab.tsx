@@ -26,6 +26,7 @@ import Link from 'next/link';
 import * as api from '@/lib/api';
 import styles from './page.module.css';
 import { VideoQualityCard } from './VideoQualityCard';
+import { InboxCard } from './InboxCard';
 
 /** The permanent public address of the API (custom domain on Render). */
 const API_BASE = (process.env.NEXT_PUBLIC_API_PUBLIC_URL || 'https://api.definedbaseball.com').replace(/\/+$/, '');
@@ -145,7 +146,8 @@ function AdminIntegrations() {
     await runOn(l.id, () => api.removeIntegrationLink(l.id), 'Could not remove the link');
   };
 
-  const providerName = (slug: string) => providers.find((p) => p.slug === slug)?.label ?? slug;
+  const providerName = (slug: string) =>
+    slug === 'trackman-email' ? 'TrackMan report name' : providers.find((p) => p.slug === slug)?.label ?? slug;
 
 
   const create = async () => {
@@ -357,6 +359,9 @@ curl -X POST ${API_BASE}/api/integrations/move/sessions \\
               </div>
             )}
       </div>
+
+      {/* ── Email inbox: emailed TrackMan reports ── */}
+      <InboxCard />
 
       {/* ── Linked athletes ── */}
       {links.length > 0 && (

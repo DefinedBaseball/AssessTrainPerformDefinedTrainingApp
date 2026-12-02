@@ -3378,9 +3378,19 @@ export function ReportModal({ player, userId, onClose, onSaved, existingReport, 
             // rebuilds non-interactive trackman_pitch rows. Returns an uploadId
             // (like CSV) so the report scopes the Pitching tab to these pitches.
             if (slot.kind === 'pdf') {
-              const result = await api.uploadTrackmanPdf(slotFiles[0], userId, player.id);
-              uploadSummary[slot.key] = { vendor: slot.vendor, rows: result.totalRows, metrics: result.metricsCreated, uploadId: result.uploadId, pdf: true };
-              setCsvResults(prev => ({ ...prev, [slot.key]: { status: 'success', message: `${result.metricsCreated} metrics from ${result.totalRows} pitches (${result.pitchTypes.join(', ')})`, rows: result.totalRows, metrics: result.metricsCreated } }));
+              /* Multi-file: each PDF is its own upload, appended beside the
+                 ones the coach kept (merge below) -- nothing is replaced. */
+              const pdfFiles: ExistingFile[] = [];
+              const types = new Set<string>();
+              for (const file of slotFiles) {
+                const result = await api.uploadTrackmanPdf(file, userId, player.id);
+                pdfFiles.push({ name: file.name, uploadId: result.uploadId, rows: result.totalRows, metrics: result.metricsCreated });
+                result.pitchTypes.forEach((t) => types.add(t));
+              }
+              const rows = pdfFiles.reduce((n, f) => n + (f.rows || 0), 0);
+              const metrics = pdfFiles.reduce((n, f) => n + (f.metrics || 0), 0);
+              uploadSummary[slot.key] = { vendor: slot.vendor, files: pdfFiles, uploadIds: pdfFiles.map(f => f.uploadId), uploadId: pdfFiles[0]?.uploadId, rows, metrics, pdf: true };
+              setCsvResults(prev => ({ ...prev, [slot.key]: { status: 'success', message: `${metrics} metrics from ${rows} pitches (${[...types].join(', ')})`, rows, metrics } }));
               continue;
             }
             const sourceMap: Record<string, string> = {
@@ -3507,7 +3517,12 @@ export function ReportModal({ player, userId, onClose, onSaved, existingReport, 
               uploadId: allFiles[0]?.uploadId,
               rows: allFiles.reduce((s, f) => s + (f.rows || 0), 0),
               metrics: allFiles.reduce((s, f) => s + (f.metrics || 0), 0),
+              ...((summary as any).pdf ? { pdf: true } : {}),
             };
+          } else if ((summary as any)?.error && existingFilesOf(existingCsvUploads[key] || null).some(f => f.uploadId)) {
+            /* A failed upload must not wipe the files already on the report:
+               keep the slot as it was (the error still shows on the card). */
+            mergedCsvUploads[key] = existingCsvUploads[key];
           } else {
             mergedCsvUploads[key] = summary;
           }
