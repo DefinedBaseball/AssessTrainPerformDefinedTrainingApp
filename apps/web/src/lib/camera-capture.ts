@@ -40,10 +40,14 @@ async function open(video: MediaTrackConstraints, audio: boolean): Promise<Media
   return navigator.mediaDevices.getUserMedia({ video, audio });
 }
 
-/** Open one camera for recording (see the file note for what it asks for). */
-export async function openCameraStream(deviceId: string, audio: boolean): Promise<MediaStream> {
+/** Open one camera for recording (see the file note for what it asks for).
+ *  With no `deviceId` it opens the default camera -- the back camera on a
+ *  phone or tablet (you film the athlete, not yourself). */
+export async function openCameraStream(deviceId: string | null, audio: boolean): Promise<MediaStream> {
   const base: MediaTrackConstraints = {
-    deviceId: { exact: deviceId },
+    ...(deviceId
+      ? { deviceId: { exact: deviceId } }
+      : isTouchCaptureDevice() ? { facingMode: { ideal: 'environment' } } : {}),
     width: { ideal: 1920 },
     height: { ideal: 1080 },
   };

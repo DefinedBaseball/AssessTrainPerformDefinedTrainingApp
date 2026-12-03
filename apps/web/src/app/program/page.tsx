@@ -626,6 +626,7 @@ function AthleteColumn({
             accent={scheduleColor}
             onSaved={onNoteSaved}
             minHeight={56}
+            large
           />
         </div>
         {loading ? (
@@ -1377,11 +1378,18 @@ export default function ProgramPage() {
       const el = boardRef.current;
       if (!el) return;
       /* Drill strips AND the notes column (it sits beside the drills on the
-         TV): the board shrinks until both fit their row. */
-      const bodies = () =>
-        Array.from(el.querySelectorAll<HTMLElement>('[class*="athleteCardBody"], [class*="athleteNotes"] [data-workout-note-body]'));
-      const overflowing = () => bodies().some((b) => b.scrollHeight - b.clientHeight > 1);
+         TV): the board shrinks until both fit their row. The notes text
+         stops shrinking at its 15px floor (1.2rem x scale, page.module.css),
+         so below that scale they no longer count -- a long note scrolls in
+         its own column instead of shrinking every drill card. */
+      const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 15;
+      const noteFloorScale = 15 / (1.2 * rootPx);
       let scale = 1;
+      const over = (sel: string) =>
+        Array.from(el.querySelectorAll<HTMLElement>(sel)).some((b) => b.scrollHeight - b.clientHeight > 1);
+      const overflowing = () =>
+        over('[class*="athleteCardBody"]')
+        || (scale > noteFloorScale && over('[class*="athleteNotes"] [data-workout-note-body]'));
       el.style.setProperty('--prog-scale', '1');
       el.removeAttribute('data-fit');
       let guard = 0;

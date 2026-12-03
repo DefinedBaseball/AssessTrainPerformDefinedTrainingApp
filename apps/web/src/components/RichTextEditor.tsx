@@ -192,7 +192,8 @@ export function RichTextEditor({
               position: 'absolute',
               top: 10, left: 14,
               color: 'var(--text-muted, rgba(255,255,255,0.4))',
-              fontSize: rem(14),
+              /* Same size as the typed text when the host sets one. */
+              fontSize: editorStyle?.fontSize ?? rem(14),
               pointerEvents: 'none',
               fontFamily: 'inherit',
             }}

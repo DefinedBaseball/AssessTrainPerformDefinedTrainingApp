@@ -47,6 +47,7 @@ export function WorkoutNotes({
   accent,
   onSaved,
   minHeight = 64,
+  large = false,
   style,
 }: {
   playerId: string;
@@ -65,6 +66,8 @@ export function WorkoutNotes({
   /** Tell the page what is now saved, so its other views stay in step. */
   onSaved?: (html: string) => void;
   minHeight?: number;
+  /** Bigger, easier-to-read type (the Program board). */
+  large?: boolean;
   style?: CSSProperties;
 }) {
   const [value, setValue] = useState(html);
@@ -152,7 +155,7 @@ export function WorkoutNotes({
     return (
       /* data-workout-note* hooks let a host restyle the read-only card (the
          Program board's full-screen TV mode scales it with the drills). */
-      <div className={styles.card} style={style} data-workout-note="">
+      <div className={`${styles.card} ${large ? styles.large : ''}`} style={style} data-workout-note="">
         <div className={styles.head} data-workout-note-head="">{title}</div>
         <div className={styles.body} data-workout-note-body="" dangerouslySetInnerHTML={{ __html: sanitizeHtml(value) }} />
       </div>
@@ -162,7 +165,7 @@ export function WorkoutNotes({
   const statusText = msg || (status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved' : status === 'error' ? 'Not saved' : '');
 
   return (
-    <div className={styles.wrap} style={style}>
+    <div className={`${styles.wrap} ${large ? styles.large : ''}`} style={style}>
       <RichTextEditor
         value={value}
         onChange={change}
@@ -191,7 +194,8 @@ export function WorkoutNotes({
           border: 'none',
           borderRadius: 0,
           padding: '8px 10px',
-          fontSize: '0.85rem',
+          /* Large: never under 15px, even where the fluid root text is small. */
+          fontSize: large ? 'max(1.05rem, 15px)' : '0.85rem',
           wordBreak: 'break-word',
         }}
       />

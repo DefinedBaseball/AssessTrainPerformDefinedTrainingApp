@@ -5,7 +5,8 @@
    A report is created empty (type + name) and then filled in place on its
    tab rather than inside the report modal:
      - ReportFilesButton      header button that opens the CSV upload window
-     - ReportVideoUploadButton Video-section button -> OS file picker -> the
+     - ReportVideoUploadButton Video-section button -> Record video (the
+                              app's 1080p recorder) or Choose files -> the
                               background upload queue
      - SaveBar                dirty / saving / saved / error + Save button
      - CoachNotesInline       the private Coach Notes block (coach-only), with
@@ -28,6 +29,7 @@ import { JournalEntryList } from '@/components/journal/JournalEntryList';
 import journalStyles from '@/components/journal/Journal.module.css';
 import type { ReportSummary } from '@/components/assessment/ReportSelector';
 import { NoteBlock } from '../tabs/SwingTab';
+import VideoRecorderModal, { canRecordVideo } from '@/components/VideoRecorderModal';
 
 /** Coaches who may write. VIEWER-level coaches are read-only (the API
  *  refuses their writes), so they get no edit controls at all. */
@@ -134,36 +136,99 @@ export function ReportVideoUploadButton({
   section?: 'swing' | 'decision';
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const wrapRef = useRef<HTMLSpanElement>(null);
   const { enqueue } = useUploadQueue();
+  /* Record video = the app's own 1080p recorder. The file picker's "Take
+     Video" on iPhone / iPad is Safari's camera, which records at 480x360. */
+  const [canRecord, setCanRecord] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
+  useEffect(() => { setCanRecord(canRecordVideo()); }, []);
 
-  const onPick = (list: FileList | null) => {
-    if (!list || list.length === 0) return;
-    const files = Array.from(list).filter((f) => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|avi|mkv)$/i.test(f.name));
-    if (files.length === 0) return;
+  /* pointerdown, not mousedown: iPad Safari doesn't send mousedown for a
+     tap on a non-clickable area. */
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
+
+  const add = (files: File[], title?: string) => {
     enqueue(files.map((file) => ({
       file,
       playerId,
       /* A single upload keeps its filename as the title -- the report
-         modal's single-clip behaviour. */
-      title: file.name.replace(/\.[^.]+$/, ''),
+         modal's single-clip behaviour. A recording gets "Recording <when>". */
+      title: title ?? file.name.replace(/\.[^.]+$/, ''),
       category,
       section,
       reportId: report.id,
     })));
   };
 
+  const onPick = (list: FileList | null) => {
+    if (!list || list.length === 0) return;
+    const files = Array.from(list).filter((f) => f.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|avi|mkv)$/i.test(f.name));
+    if (files.length === 0) return;
+    add(files);
+  };
+
+  const menuItem: React.CSSProperties = {
+    display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+    padding: '9px 12px', border: 'none', borderRadius: 8,
+    background: 'transparent', color: 'var(--text)', cursor: 'pointer',
+    fontFamily: 'inherit', fontSize: rem(13), fontWeight: 600, textAlign: 'left', whiteSpace: 'nowrap',
+  };
+
   return (
-    <>
+    <span ref={wrapRef} style={{ position: 'relative', display: 'inline-flex' }}>
       <button
         type="button"
-        onClick={() => inputRef.current?.click()}
+        onClick={() => (canRecord ? setMenuOpen((o) => !o) : inputRef.current?.click())}
         style={headerChipStyle}
         title="Upload videos to this report"
         aria-label="Upload videos to this report"
+        aria-haspopup={canRecord ? 'menu' : undefined}
+        aria-expanded={canRecord ? menuOpen : undefined}
       >
         <UploadTrayIcon />
         Upload Video
       </button>
+      {menuOpen && (
+        <div
+          role="menu"
+          style={{
+            position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 60,
+            minWidth: 190, padding: 4, borderRadius: 10,
+            border: '1px solid var(--border-light)',
+            background: 'var(--surface), var(--surface2)',
+            boxShadow: '0 12px 30px rgba(0,0,0,0.4)',
+          }}
+        >
+          <button
+            type="button" role="menuitem" style={menuItem}
+            onClick={() => { setMenuOpen(false); setRecording(true); }}
+          >
+            <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: '50%', background: '#ef4444', flexShrink: 0 }} />
+            Record video
+          </button>
+          <button
+            type="button" role="menuitem" style={menuItem}
+            onClick={() => { setMenuOpen(false); inputRef.current?.click(); }}
+          >
+            <UploadTrayIcon />
+            Choose files
+          </button>
+        </div>
+      )}
       <input
         ref={inputRef}
         type="file"
@@ -172,7 +237,13 @@ export function ReportVideoUploadButton({
         style={{ display: 'none' }}
         onChange={(e) => { onPick(e.target.files); e.target.value = ''; }}
       />
-    </>
+      {recording && (
+        <VideoRecorderModal
+          onSave={(file, title) => add([file], title)}
+          onClose={() => setRecording(false)}
+        />
+      )}
+    </span>
   );
 }
 

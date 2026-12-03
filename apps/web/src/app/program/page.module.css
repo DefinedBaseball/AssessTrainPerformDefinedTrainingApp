@@ -795,8 +795,8 @@
 .board:fullscreen .drillMain { max-width: calc(240px * var(--prog-scale, 1)); }
 /* Workout notes: first column of the sideways strip, full row height,
    read-only, sized with the drills. No note = no column (drills keep the
-   width). Very long notes shrink with the board (the fit scaler counts
-   them); past the smallest size they scroll inside their column. */
+   width). Long notes shrink with the board down to their 15px floor; past
+   that they scroll inside their column. */
 .board:fullscreen .athleteNotes {
   width: clamp(260px, 26vw, 520px);
   min-height: 0;
@@ -817,23 +817,26 @@
 .board:fullscreen .athleteNotes [data-workout-note-body] {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
 }
 .board:fullscreen .athleteNotes [data-workout-note-head] {
   padding: calc(4px * var(--prog-scale, 1)) 10px;
 }
 .board:fullscreen .athleteNotes [data-workout-note-head] span {
-  font-size: calc(12px * var(--prog-scale, 1));
+  font-size: max(12PX, calc(14px * var(--prog-scale, 1)));
 }
+/* Notes text has a true 15px floor (uppercase PX stays px through
+   postcss-pxtorem): the fit scaler stops counting the notes once they reach
+   it (noteFloorScale in page.tsx) and a long note scrolls in its own
+   column instead of shrinking every drill card. */
 .board:fullscreen .athleteNotes [data-workout-note-body] {
-  font-size: calc(16px * var(--prog-scale, 1));
+  font-size: max(15PX, calc(18px * var(--prog-scale, 1)));
   line-height: 1.4;
   padding: calc(6px * var(--prog-scale, 1)) 10px;
 }
 
 /* Last resort: a session too large to fit even at the minimum scale flips
    data-fit="scroll" so each column scrolls instead of hiding drills. */
-.board:fullscreen[data-fit="scroll"] .athleteNotes [data-workout-note-body] { overflow-y: auto; }
 .board:fullscreen[data-fit="scroll"] .athleteCardBody {
   overflow-y: auto;
 }

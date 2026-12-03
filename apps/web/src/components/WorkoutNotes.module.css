@@ -65,3 +65,14 @@
   color: var(--text);
   word-break: break-word;
 }
+
+/* Large (the Program board): bigger text with a floor that doesn't shrink
+   on smaller screens (uppercase PX is left as px by postcss-pxtorem, so it
+   stays a true minimum), and no part of the note -- even text the coach
+   set to Small -- drops below 13px. */
+.large .title,
+.large .reportBtn,
+.large .status { font-size: max(0.8rem, 12PX); }
+.large .body { font-size: max(1.05rem, 15PX); }
+.large font[size="1"],
+.large font[size="2"] { font-size: max(0.85em, 13PX); }

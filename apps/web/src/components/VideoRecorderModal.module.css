@@ -1,0 +1,178 @@
+/* Record Video window -- see VideoRecorderModal.tsx. */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.6);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+
+.dialog {
+  width: min(880px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border-light);
+  background: var(--surface), var(--surface2);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+.quality {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.qualityLow { color: #f59e0b; border-color: rgba(245, 158, 11, 0.5); }
+
+/* Fixed-height stage: the window doesn't jump when the viewfinder swaps
+   for the recorded clip, and a portrait phone picture still fits. */
+.stage {
+  position: relative;
+  width: 100%;
+  height: clamp(220px, 58vh, 600px);
+  background: #000;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: #000;
+}
+.noVideo {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.45);
+}
+.badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff3b30;
+  animation: recPulse 1.2s ease-in-out infinite;
+}
+@keyframes recPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.badgeSize { color: rgba(255, 255, 255, 0.6); font-weight: 600; letter-spacing: 0; }
+
+.errorBox {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.cameraRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cameraLabel {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.cameraSelect.cameraSelect {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-light);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  /* 12pt === 16px: keeps iOS from zooming into the field. */
+  font-size: 12pt;
+}
+
+.meta {
+  min-height: 1.2em;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.recBtn,
+.stopBtn {
+  background: #dc2626;
+  border-color: #b91c1c;
+  color: #fff;
+}
+.recBtn:hover:not(:disabled),
+.stopBtn:hover:not(:disabled) { background: #ef4444; }
+.recDot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+}
+.stopSquare {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: #fff;
+}
+
+@media (max-width: 600px) {
+  .overlay { padding: 0; align-items: stretch; }
+  .dialog { border-radius: 0; width: 100%; padding: 12px; }
+  .stage { height: auto; flex: 1; min-height: 240px; }
+}
