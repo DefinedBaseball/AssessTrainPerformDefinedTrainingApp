@@ -26,6 +26,9 @@ import { decideRendition, withRendition, isPlay720, describeSource } from '../sr
 import { startOfToday } from '../src/modules/videos/day-start';
 import { verifyWebhookSignature, senderVerdict, bareAddress, displayName, reportFileKind, addressedToInbox, slotFiles, addPdfToSlot } from '../src/modules/integrations/inbox/inbox-core';
 import { readTrackmanHeader, parseTrackmanDate, normName } from '../src/modules/uploads/parsers/trackman-pdf-header';
+import { parseDeviceDate, zoneOffsetMin } from '../src/modules/uploads/parsers/wall-clock';
+import { hitTraxDateToMs, isoWithOffset, parseHitTraxCsv, matchCapture, athleteCsv, selectionAt } from '../src/modules/hittrax/hittrax-match';
+import { addFileToHitTraxSlot, sessionLabel, cleanPitch } from '../src/modules/hittrax/hittrax.service';
 import { createHmac } from 'crypto';
 import { defaultLiftingConfig, validateLiftingConfig, validateMetrics, LIFTING_CATALOG, mergeCatalog, humanizeMetricKey, humanizeTestCode, validatePlayerIds } from '../src/modules/lifting/lifting-catalog';
 
@@ -903,6 +906,124 @@ async function dayStartTests() {
   });
 }
 
+async function hittraxTests() {
+  console.log('-- HitTrax capture --');
+  const CST = 360; // getTimezoneOffset() for UTC-6
+  await test('HitTrax CSV date → PC-local instant', () => {
+    assertEqual(hitTraxDateToMs('12/2/2026 16:54:17.007', CST), Date.UTC(2026, 11, 2, 22, 54, 17, 7), 'm/d/y CST');
+    assertEqual(hitTraxDateToMs('12/2/2026 4:54:17 PM', CST), Date.UTC(2026, 11, 2, 22, 54, 17, 0), '12h clock');
+    assertEqual(hitTraxDateToMs('2026-12-02 16:54:17.5', 0), Date.UTC(2026, 11, 2, 16, 54, 17, 500), 'iso-ish UTC');
+    assertEqual(hitTraxDateToMs('not a date', 0), null, 'junk');
+    assertEqual(isoWithOffset(Date.UTC(2026, 11, 2, 22, 54, 17, 7), CST), '2026-12-02T16:54:17.007-06:00', 'iso offset');
+    assertEqual(isoWithOffset(Date.UTC(2026, 11, 2, 22, 54, 17, 7), -330), '2026-12-03T04:24:17.007+05:30', 'iso +05:30');
+  });
+  await test('HitTrax upload dates read in the academy time zone, not the server zone', () => {
+    const t = (raw: string, tz?: string | null) => parseDeviceDate(raw, tz)?.toISOString() ?? null;
+    assertEqual(t('12/2/2026 16:21:55.920', 'America/Chicago'), '2026-12-02T22:21:55.920Z', 'CST winter');
+    assertEqual(t('7/2/2026 16:21:55.920', 'America/Chicago'), '2026-07-02T21:21:55.920Z', 'CDT summer');
+    assertEqual(t('12/2/2026 4:21:55 PM', 'America/Chicago'), '2026-12-02T22:21:55.000Z', '12h clock');
+    assertEqual(t('12/2/2026 12:05:00 AM', 'America/Chicago'), '2026-12-02T06:05:00.000Z', '12 AM');
+    assertEqual(t('2026-12-02T16:21:55.920-06:00', 'America/New_York'), '2026-12-02T22:21:55.920Z', 'zone given wins');
+    assertEqual(t('2026-12-02 16:21:55', 'Europe/London'), '2026-12-02T16:21:55.000Z', 'iso-ish');
+    assertEqual(t('3/8/2026 3:30:00', 'America/Chicago'), '2026-03-08T08:30:00.000Z', 'just after spring-forward');
+    assertEqual(t('', 'America/Chicago'), null, 'blank');
+    assertEqual(t('garbage', 'America/Chicago'), null, 'junk');
+    assertEqual(zoneOffsetMin(Date.UTC(2026, 11, 2, 12), 'America/Chicago'), -360, 'offset');
+    // No academy zone: the old reading (whatever the server's zone is).
+    assertEqual(t('12/2/2026 16:21:55.920', null), new Date('12/2/2026 16:21:55.920').toISOString(), 'no zone = old');
+    // Through the parser.
+    const rows = [{ '#': '1', Date: '12/2/2026 16:21:55.920', Velo: '80.1', LA: '10', Dist: '200', Type: 'LD', Pitch: '50' }];
+    const at = new HitTraxParser().parse(rows, new Date(0), { timeZone: 'America/Chicago' }).success[0].recordedAt.toISOString();
+    assertEqual(at, '2026-12-02T22:21:55.920Z', 'parser uses the zone');
+  });
+  const head = '#, AB, Date, Time Stamp, Pitch, Strike Zone, P. Type, Velo, LA, Dist, Res, Type, Horiz. Angle, Pts, User';
+  const line = (n: number, t: string, pitch: number, velo: number, la: string, dist: string, res = '', type = 'LD') =>
+    `${n}, 1, 12/2/2026 ${t}, 0:0:0, ${pitch}, 5, 0, ${velo}, ${la}, ${dist}, ${res}, ${velo ? type : ''}, 0, 3, Connor Olson`;
+  const csv = [head,
+    line(1, '16:00:00.000', 0.0, 60.1, '10.0', '100'),        // tee: no P
+    line(2, '16:00:10.000', 50.2, 80.5, '12.4', '200'),       // P1
+    line(3, '16:00:20.000', 50.1, 0, '', '', 'Whiff'),        // P2 no contact (marked)
+    line(4, '16:00:30.000', 50.3, 70.0, '-5.0', '20'),        // P3
+    line(5, '16:00:40.000', 0.0, 55.5, '30.0', '150'),        // tee mid-session
+    line(6, '16:00:50.000', 50.0, 90.0, '20.0', '300'),       // P4 (not seen live)
+    line(7, '16:01:00.000', 50.0, 88.8, '15.0', '250'),       // P5 (removed live)
+  ].join('\n');
+  await test('HitTrax CSV parse: P counts only pitched rows', () => {
+    const p = parseHitTraxCsv(csv, CST);
+    assertEqual(p.rows.map(r => r.p).join(','), ',1,2,3,,4,5', 'P sequence');
+    assertEqual(p.rows[2].res, 'Whiff', 'res');
+    let threw = false;
+    try { parseHitTraxCsv('a,b,c\n1,2,3', CST); } catch { threw = true; }
+    assert(threw, 'non-HitTrax CSV rejected');
+  });
+  await test('HitTrax match: counter + time, tee, unseen, removed', () => {
+    const p = parseHitTraxCsv(csv, CST);
+    const t0 = Date.UTC(2026, 11, 2, 22, 0, 0);
+    const skew = 400; // live clock reads 0.4 s after the CSV
+    const live = [
+      { localId: 1, p: 1, at: t0 + 10_000 + skew, kind: 'contact', ev: 80.5, la: 12, playerId: 'A', removed: false },
+      { localId: 2, p: 2, at: t0 + 20_000 + skew, kind: 'noContact', ev: null, la: null, playerId: 'A', removed: false },
+      { localId: 3, p: 3, at: t0 + 30_000 + skew, kind: 'contact', ev: 70.0, la: -5, playerId: 'B', removed: false },
+      { localId: 4, p: null, at: t0 + 40_500, kind: 'tee', ev: 55.5, la: 30, playerId: 'B', removed: false },
+      { localId: 6, p: 5, at: t0 + 60_000 + skew, kind: 'contact', ev: 88.8, la: 15, playerId: 'B', removed: true },
+    ];
+    const sel = [{ at: t0 + 5_000, playerId: 'A' }, { at: t0 + 25_000, playerId: 'B' }];
+    const m = matchCapture(p.rows, live, sel, { from: t0 + 5_000, to: t0 + 65_000 });
+    assertEqual(m.offsetMs, skew, 'clock offset');
+    assertEqual(m.rows.map(r => r.n).join(','), '2,3,4,5,6,7', 'rows in window (tee row 1 is before the capture)');
+    const by = (n: number) => m.rows.find(r => r.n === n)!;
+    assertEqual(by(2).playerId, 'A', 'P1 → A'); assertEqual(by(2).how, 'counter', 'by counter');
+    assertEqual(by(4).playerId, 'B', 'P3 → B');
+    assertEqual(by(5).how, 'tee', 'tee matched'); assertEqual(by(5).playerId, 'B', 'tee → B');
+    assertEqual(by(6).how, 'selection', 'unseen → selection'); assertEqual(by(6).playerId, 'B', 'unseen → selected athlete');
+    assert(!!by(6).warn, 'unseen warns');
+    assertEqual(by(7).playerId, null, 'removed → nobody');
+    assertEqual(m.unmatchedLocalIds.length, 0, 'every live pitch matched');
+    assertEqual(selectionAt(sel, t0), null, 'nobody before first pick');
+  });
+  await test('HitTrax match: counter off → by time, EV mismatch warns', () => {
+    const p = parseHitTraxCsv(csv, CST);
+    const t0 = Date.UTC(2026, 11, 2, 22, 0, 0);
+    const live = [{ localId: 9, p: 99, at: t0 + 10_200, kind: 'contact', ev: 81.0, la: 12, playerId: 'A', removed: false }];
+    const m = matchCapture(p.rows, live, [{ at: t0, playerId: 'A' }], { from: t0 + 9_000, to: t0 + 11_000 });
+    const r = m.rows.find(x => x.n === 2)!;
+    assertEqual(r.how, 'time', 'placed by time');
+    assert(/81/.test(r.warn || '') || /counter/.test(r.warn || ''), 'warns');
+  });
+  await test('HitTrax match: CSV from another day says so', () => {
+    const p = parseHitTraxCsv(csv, CST);
+    const later = Date.UTC(2026, 11, 3, 22, 0, 0);
+    const m = matchCapture(p.rows, [], [], { from: later, to: later + 60_000 });
+    assertEqual(m.rows.length, 0, 'no rows');
+    assert(m.warnings.some(w => /no rows/.test(w)), 'warning');
+  });
+  await test('HitTrax athlete CSV keeps columns, rewrites Date', () => {
+    const p = parseHitTraxCsv(csv, CST);
+    const out = athleteCsv(p, new Set([2, 4]), CST);
+    const lines = out.trim().split(/\r?\n/);
+    assertEqual(lines.length, 3, 'header + 2 rows');
+    assert(lines[0].startsWith('#,AB,Date'), 'header kept');
+    assert(lines[1].includes('2026-12-02T16:00:10.000-06:00'), 'date rewritten with offset');
+    // The existing HitTrax parser (used by Save) reads the rewritten Date as the right instant.
+    const [h, ...body] = lines.map(l => l.split(','));
+    const recs = body.map(cells => Object.fromEntries(h.map((k, i) => [k, cells[i]])));
+    const parsed = new HitTraxParser().parse(recs, new Date(0));
+    const first = Math.min(...parsed.success.map(m => m.recordedAt.getTime()));
+    assert(Math.abs(first - Date.UTC(2026, 11, 2, 22, 0, 10)) < 1000, `HitTrax parser time ${new Date(first).toISOString()}`);
+  });
+  await test('HitTrax report slot + label + pitch cleaning', () => {
+    const a = addFileToHitTraxSlot({ vendor: 'HitTrax', uploadId: 'old', rows: 10, metrics: 40 }, { name: 'cap', uploadId: 'u1', rows: 5, metrics: 20, via: 'capture' });
+    assertEqual(a.uploadIds.join(','), 'old,u1', 'kept the old file');
+    assertEqual(a.rows, 15, 'rows summed');
+    assertEqual(sessionLabel(Date.UTC(2026, 11, 3, 0, 39), Date.UTC(2026, 11, 3, 1, 6), 'America/Chicago'), 'Dec 2 · 6:39–7:06 PM', 'label');
+    const c = cleanPitch({ localId: 3, p: 12, at: 1000, kind: 'contact', ev: 85.5, la: -100, playerId: 'x' }, 0, 2000);
+    assertEqual(c.la, null, 'out-of-range LA dropped');
+    let threw = false;
+    try { cleanPitch({ localId: 1, at: 5000, kind: 'contact' }, 0, 2000); } catch { threw = true; }
+    assert(threw, 'time outside capture rejected');
+  });
+}
+
 async function inboxTests() {
   console.log('-- Email inbox --');
   const key = Buffer.from('a-test-signing-key-32-bytes-long!!');
@@ -1010,6 +1131,7 @@ async function run() {
   await ownershipTests();
   await dayStartTests();
   await inboxTests();
+  await hittraxTests();
   await moveSessionTests();
   await liftingTests();
   await studiesTests();

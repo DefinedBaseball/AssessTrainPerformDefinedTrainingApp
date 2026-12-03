@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LeaderboardsService } from '../leaderboards/leaderboards.service';
+import { AcademyService } from '../academy/academy.service';
 import * as Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import { detectParser, getParserBySource } from './parsers/parser-registry';
@@ -24,6 +25,7 @@ export class CsvProcessingService {
   constructor(
     private prisma: PrismaService,
     private leaderboardsService: LeaderboardsService,
+    @Optional() private academy?: AcademyService,
   ) {}
 
   /**
@@ -92,7 +94,9 @@ export class CsvProcessingService {
     this.logger.log(`Detected source: ${parserSource} (confidence: ${confidence})`);
 
     // 3. Parse rows into normalized metrics
-    const parseResult = parser.parse(rows, recordedAt);
+    /* Device dates with no zone (HitTrax) are the academy's wall clock. */
+    const timeZone = await this.academyTimeZone();
+    const parseResult = parser.parse(rows, recordedAt, { timeZone });
 
     // 4. Match player names to DB records (or use direct playerId)
     const matchedPlayers = new Set<string>();
@@ -235,6 +239,12 @@ export class CsvProcessingService {
   /**
    * Look up the grad years for given player IDs and recompute their leaderboards.
    */
+  /** The academy's time zone ('' = not set: the old server-local reading). */
+  private async academyTimeZone(): Promise<string | null> {
+    try { return (await this.academy?.get())?.timeZone || null; }
+    catch { return null; }
+  }
+
   private async triggerLeaderboardRecompute(playerIds: string[]) {
     try {
       const uniqueIds = [...new Set(playerIds)];

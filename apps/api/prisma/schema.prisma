@@ -1473,3 +1473,72 @@ model DataSet {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 }
+
+/// HitTrax screen capture (Videos → HitTrax). A coach runs it in Chrome on the
+/// HitTrax PC; every pitch the screen shows is saved with the athlete who was
+/// selected. Nothing reaches reports until the session CSV is uploaded and
+/// the coach saves the review (see modules/hittrax).
+model HitTraxCapture {
+  id          String    @id @default(uuid())
+  /// Coach who started it (no FK: the log outlives staff changes).
+  createdById String
+  /// LIVE | WAITING_CSV | SAVED | DISCARDED
+  status      String    @default("LIVE")
+  startedAt   DateTime  @default(now())
+  endedAt     DateTime?
+  /// The HitTrax PC's Date.getTimezoneOffset() (minutes) and IANA zone: the
+  /// CSV's Date column is that PC's wall clock.
+  tzOffsetMin Int       @default(0)
+  timeZone    String?
+  /// HitTrax PC clock minus server clock at start (ms). Pitch times, picks
+  /// and the CSV are all PC clock; startedAt / endedAt are server clock.
+  clockSkewMs Int       @default(0)
+  /// Athlete picked at each moment: JSON [{ at, playerId }] (playerId null = nobody).
+  selections  String    @default("[]")
+  /// The HitTrax pitch counter last read, and the reset block it belongs to.
+  lastP       Int?
+  block       Int       @default(0)
+  csvName     String?
+  csvText     String?
+  csvAt       DateTime?
+  savedAt     DateTime?
+  /// JSON: what Save placed (per athlete upload + report), or why it failed.
+  result      String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  pitches     HitTraxCapturePitch[]
+
+  @@index([status, startedAt])
+  @@index([startedAt])
+}
+
+/// One pitch (or tee swing) seen on the HitTrax screen during a capture.
+model HitTraxCapturePitch {
+  id        String         @id @default(uuid())
+  captureId String
+  capture   HitTraxCapture @relation(fields: [captureId], references: [id], onDelete: Cascade)
+  /// The capture page's id for this swing (unique within the capture).
+  localId   Int
+  /// HitTrax pitch counter; null for tee swings.
+  p         Int?
+  block     Int            @default(0)
+  at        DateTime
+  /// pending | contact | noContact | tee
+  kind      String
+  ev        Float?
+  la        Float?
+  dist      Float?
+  pts       Float?
+  foul      Boolean        @default(false)
+  marked    Boolean        @default(false)
+  late      Boolean        @default(false)
+  /// Athlete it belongs to (no FK; checked again on Save). Null = nobody picked.
+  playerId  String?
+  /// Removed by the coach in the live list.
+  removed   Boolean        @default(false)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@unique([captureId, localId])
+  @@index([captureId, at])
+}

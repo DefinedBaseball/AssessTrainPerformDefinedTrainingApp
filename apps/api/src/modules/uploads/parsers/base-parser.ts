@@ -23,6 +23,12 @@ export interface ParseResult {
   totalRows: number;
 }
 
+/** Extra context for a parse. `timeZone` (IANA, the academy's) is the zone
+ *  device dates without one are read in -- see wall-clock.ts. */
+export interface ParseContext {
+  timeZone?: string | null;
+}
+
 export interface VendorParser {
   source: string;
   /**
@@ -33,5 +39,5 @@ export interface VendorParser {
   /**
    * Parse CSV rows into normalized metrics.
    */
-  parse(rows: Record<string, string>[], recordedAt: Date): ParseResult;
+  parse(rows: Record<string, string>[], recordedAt: Date, ctx?: ParseContext): ParseResult;
 }

@@ -1,4 +1,5 @@
-import { VendorParser, ParseResult, ParsedMetric } from './base-parser';
+import { VendorParser, ParseResult, ParsedMetric, ParseContext } from './base-parser';
+import { parseDeviceDate } from './wall-clock';
 import { poiFromRow } from './hittrax-poi-parser';
 
 /**
@@ -47,7 +48,7 @@ export class HitTraxParser implements VendorParser {
     return Math.min((matches.length / 3) + hasHitTrax, 1);
   }
 
-  parse(rows: Record<string, string>[], recordedAt: Date): ParseResult {
+  parse(rows: Record<string, string>[], recordedAt: Date, ctx?: ParseContext): ParseResult {
     const success: ParsedMetric[] = [];
     const errors: ParseResult['errors'] = [];
 
@@ -110,7 +111,7 @@ export class HitTraxParser implements VendorParser {
          Sentinel name lets the upload pipeline tag everything with the
          playerId selected at upload time. */
       const playerName = this.findPlayerName(row) || '_hittrax_upload_';
-      const rowDate = this.findDate(row) || recordedAt;
+      const rowDate = this.findDate(row, ctx?.timeZone) || recordedAt;
 
       const veloRaw = this.findCellInsensitive(row, ['velo', 'exit velo', 'exit velocity', 'exit speed']);
       const laRaw   = this.findCellInsensitive(row, ['la', 'launch angle']);
@@ -334,24 +335,21 @@ export class HitTraxParser implements VendorParser {
     return null;
   }
 
-  private findDate(row: Record<string, string>): Date | null {
+  private findDate(row: Record<string, string>, timeZone?: string | null): Date | null {
     /* Real HitTrax export gives Date and Time Stamp separately —
        Time Stamp is a session offset like "0:5:1.581" so we ignore it
-       for absolute timestamps and just use Date. */
+       for absolute timestamps and just use Date. The Date ("5/4/2026
+       19:54:30.264") is the HitTrax PC's wall clock with no zone: read
+       it in the academy's time zone (the server runs in UTC). */
     const dateKeys = ['date', 'session date'];
     for (const key of dateKeys) {
       const match = Object.entries(row).find(([k]) => k.toLowerCase().trim() === key);
       if (match && match[1].trim()) {
-        const raw = match[1].trim();
-        // HitTrax format example: "5/4/2026 19:54:30.264"
-        const d = new Date(raw);
-        if (!isNaN(d.getTime())) return d;
-        // Strip trailing time-zone-less ms-precision if Date() rejected it.
-        const stripped = raw.replace(/\.\d+$/, '');
-        const d2 = new Date(stripped);
-        if (!isNaN(d2.getTime())) return d2;
+        const d = parseDeviceDate(match[1], timeZone);
+        if (d) return d;
       }
     }
     return null;
   }
+
 }

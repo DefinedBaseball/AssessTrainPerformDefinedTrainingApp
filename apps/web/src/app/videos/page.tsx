@@ -10,6 +10,9 @@
                        /live/training flow, unchanged)
      • Live          — pitch-by-pitch at-bat tracking (existing
                        /live/at-bat flow, unchanged)
+     • HitTrax       — reads the HitTrax screen on the HitTrax PC and
+                       splits the session's swings between athletes
+                       (/hittrax; Admin + Coach, not Viewer)
    With Training + Live now reachable from this single Videos
    landing page, the standalone Live entry was retired from the
    sidebar.
@@ -38,6 +41,8 @@ interface ModeCard {
   /** Player visibility — players can view the library but not run
    *  Training or Live capture sessions, those are coach-only. */
   coachOnly?: boolean;
+  /** Hidden from Viewer coach accounts too (HitTrax capture writes data). */
+  noViewer?: boolean;
 }
 
 const MODES: ModeCard[] = [
@@ -102,10 +107,30 @@ const MODES: ModeCard[] = [
       </svg>
     ),
   },
+  {
+    href: '/hittrax',
+    label: 'HitTrax',
+    eyebrow: 'Screen Capture',
+    rgb: '46,184,114',
+    blurb:
+      "Run it in Chrome on the HitTrax PC. Pick who's hitting and every pitch goes to that athlete — read live off the HitTrax screen. At the end, add the session CSV and each athlete's swings land on their most recent Hitting report as their own session.",
+    coachOnly: true,
+    noViewer: true,
+    icon: (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        {/* Monitor with a ball in flight. */}
+        <rect x="3" y="4.5" width="18" height="12" rx="1.5" />
+        <path d="M9 20h6" />
+        <path d="M12 16.5V20" />
+        <path d="M6.5 13.5c2.5-4.5 6.5-6 11-5" />
+        <circle cx="17.5" cy="8.5" r="1.3" fill="currentColor" stroke="none" />
+      </svg>
+    ),
+  },
 ];
 
 export default function VideosPage() {
-  const { user, isCoach, isLoading } = useAuth();
+  const { user, isCoach, isViewer, isLoading } = useAuth();
   const router = useRouter();
 
   /* Auth guard — bounce unauth'd users to login. Players are NOT
@@ -119,7 +144,7 @@ export default function VideosPage() {
 
   if (isLoading || !user) return null;
 
-  const visibleModes = MODES.filter((m) => !m.coachOnly || isCoach);
+  const visibleModes = MODES.filter((m) => (!m.coachOnly || isCoach) && (!m.noViewer || !isViewer));
 
   return (
     <div className={`${eduStyles.page} ${dashStyles.coachDash}`}>
@@ -132,7 +157,7 @@ export default function VideosPage() {
         subtitle="Every clip on the roster, plus the Training and Live capture sessions."
       />
 
-      <div className={styles.grid}>
+      <div className={`${styles.grid} ${visibleModes.length === 4 ? styles.grid4 : ''}`}>
         {visibleModes.map((mode, i) => (
           <Link
             key={mode.href}

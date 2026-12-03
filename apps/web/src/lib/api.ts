@@ -3566,3 +3566,141 @@ export async function saveStudy(study: { id?: string; title: string; type: strin
 export async function deleteStudy(id: string) {
   return request<{ ok: true }>(`/studies/${id}`, { method: 'DELETE' });
 }
+
+/* ── HitTrax screen capture (Videos → HitTrax, Admin + Coach) ─────────────
+   See apps/api/src/modules/hittrax. Live pitches are a preview; nothing
+   reaches an athlete until the session CSV is uploaded and the review is
+   saved. */
+
+export type HitTraxCaptureStatus = 'LIVE' | 'WAITING_CSV' | 'SAVING' | 'SAVED';
+export type HitTraxSwingKind = 'pending' | 'contact' | 'noContact' | 'tee';
+
+export interface HitTraxPitch {
+  localId: number;
+  p: number | null;
+  block: number;
+  at: number;
+  kind: HitTraxSwingKind;
+  ev: number | null;
+  la: number | null;
+  dist: number | null;
+  pts: number | null;
+  foul: boolean;
+  marked: boolean;
+  late: boolean;
+  playerId: string | null;
+  removed?: boolean;
+}
+
+export interface HitTraxSavedAthlete {
+  playerId: string; name: string; uploadId: string; reportId: string; reportCreated: boolean; rows: number; metrics: number;
+}
+
+export interface HitTraxCapture {
+  id: string;
+  status: HitTraxCaptureStatus;
+  startedAt: string;
+  endedAt: string | null;
+  tzOffsetMin: number;
+  timeZone: string | null;
+  clockSkewMs: number;
+  lastP: number | null;
+  block: number;
+  csvName: string | null;
+  csvAt: string | null;
+  savedAt: string | null;
+  result: { saved?: HitTraxSavedAthlete[]; error?: string };
+  selections: { at: number; playerId: string | null }[];
+  athletes: Record<string, string>;
+  pitches: HitTraxPitch[];
+}
+
+export interface HitTraxCaptureSummary {
+  id: string;
+  status: HitTraxCaptureStatus;
+  startedAt: string;
+  endedAt: string | null;
+  createdBy: string | null;
+  pitches: number;
+  athletes: number;
+  csvName: string | null;
+  csvAt: string | null;
+  savedAt: string | null;
+  saved?: HitTraxSavedAthlete[];
+}
+
+export interface HitTraxReviewRow {
+  n: number; at: number; p: number | null; tee: boolean;
+  velo: number; la: number | null; dist: number | null; pts: number | null; res: string;
+  playerId: string | null; localId: number | null;
+  how: 'counter' | 'time' | 'tee' | 'selection';
+  warn: string | null;
+}
+
+export interface HitTraxReview {
+  rows: HitTraxReviewRow[];
+  athletes: { playerId: string; name: string; rows: number; inPlay: number; noContact: number; tee: number; from: number | null; to: number | null; warnings: number }[];
+  names: Record<string, string>;
+  unassigned: number;
+  warnings: string[];
+  offsetMs: number | null;
+  csvFrom: number;
+  csvTo: number;
+}
+
+export function listHitTraxCaptures() {
+  return request<HitTraxCaptureSummary[]>('/hittrax/captures');
+}
+
+export function startHitTraxCapture(body: { tzOffsetMin: number; timeZone: string | null; playerId?: string | null; clientNow: number }) {
+  return request<HitTraxCapture>('/hittrax/captures', { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function getHitTraxCapture(id: string) {
+  return request<HitTraxCapture>(`/hittrax/captures/${id}`);
+}
+
+export function saveHitTraxPitches(id: string, body: { pitches: HitTraxPitch[]; lastP: number | null; block: number }) {
+  return request<{ ok: true; saved: number }>(`/hittrax/captures/${id}/pitches`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function selectHitTraxAthlete(id: string, playerId: string | null, at: number) {
+  return request<{ ok: true }>(`/hittrax/captures/${id}/select`, { method: 'POST', body: JSON.stringify({ playerId, at }) });
+}
+
+export function assignHitTraxPitches(id: string, body: { localIds: number[]; playerId?: string | null; removed?: boolean }) {
+  return request<{ ok: true; changed: number }>(`/hittrax/captures/${id}/assign`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+export function finishHitTraxCapture(id: string) {
+  return request<HitTraxCapture>(`/hittrax/captures/${id}/finish`, { method: 'POST' });
+}
+
+export function resumeHitTraxCapture(id: string) {
+  return request<HitTraxCapture>(`/hittrax/captures/${id}/resume`, { method: 'POST' });
+}
+
+export function discardHitTraxCapture(id: string) {
+  return request<{ ok: true }>(`/hittrax/captures/${id}/discard`, { method: 'POST' });
+}
+
+export async function uploadHitTraxCsv(id: string, file: File): Promise<HitTraxReview> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const token = getAuthToken();
+  const res = await fetch(`/api/hittrax/captures/${id}/csv`, {
+    method: 'POST',
+    body: formData,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw await toError(res);
+  return res.json();
+}
+
+export function getHitTraxReview(id: string) {
+  return request<HitTraxReview>(`/hittrax/captures/${id}/review`);
+}
+
+export function saveHitTraxCapture(id: string, rows: { n: number; playerId: string | null }[]) {
+  return request<{ ok: true; saved: HitTraxSavedAthlete[] }>(`/hittrax/captures/${id}/save`, { method: 'POST', body: JSON.stringify({ rows }) });
+}

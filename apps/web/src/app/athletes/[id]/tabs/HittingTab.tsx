@@ -4,7 +4,9 @@ import { rem } from '@/lib/rem';
 import { PendingVideoCards, useUploadQueue } from '@/lib/upload-queue';
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { SwingTab, NoteBlock, SwingDecisionResultsRow, movementPlotBubbleStyle, HITTING_VENDOR_METRICS_ID, SWING_METRIC_KEYS, type SharedHittingState, HitTraxLogo, FullSwingLogo, BlastLogo } from './SwingTab';
-import { TabBarActions, Section, SectionHeader, ReportSelector, DownloadPdfButton, VideoPlaceholder, VideoBundleCard } from '@/components/assessment';
+import { TabBarActions, Section, SectionHeader, ReportSelector, DownloadPdfButton, VideoPlaceholder, VideoBundleCard, type ReportSession } from '@/components/assessment';
+import { existingFilesOf } from '../report-uploads';
+import { tzOpt } from '@/lib/academy';
 import {
   ReportFilesButton, ReportVideoUploadButton, SaveBar, CoachNotesInline,
   useCanEditReports, useCanUploadReportVideo, isBlankNote,
@@ -218,14 +220,14 @@ export function HittingTab(props: TabProps) {
   // Multi-select option tags ("Drift" / "+Stack" / "Tall"...) saved with each
   // manual score on the active HITTING report — edited inline in the Coach
   // Grades section so coaches can pick descriptive labels alongside the bars.
-  const reportUploadIds = useMemo(() => getReportUploadIds(activeHittingReport), [activeHittingReport]);
+  const reportUploadIdsAll = useMemo(() => getReportUploadIds(activeHittingReport), [activeHittingReport]);
   /* Two sub-tab-scoped slices of the same `csvUploads` map:
        - swingUploadIds    → Blast Motion + Full Swing + HitTrax
                              (the assessment uploads driving the Swing tab).
        - decisionUploadIds → the new at-bat Full Swing CSV
                              (live at-bat results driving the Swing
                              Decision tab's Spray Chart). */
-  const swingUploadIds = useMemo(
+  const swingUploadIdsAll = useMemo(
     () => getReportUploadIdsForKeys(activeHittingReport, ['blast', 'fullswing', 'hittrax']),
     [activeHittingReport],
   );
@@ -252,6 +254,71 @@ export function HittingTab(props: TabProps) {
     [],
   );
   const aggregating = !!aggInfo && aggInfo.mode !== 'single';
+
+  /* ── Session filter (the report dropdown's "Session" tab) ──
+     Each HitTrax file on the report -- an uploaded CSV, or a capture saved
+     from Videos → HitTrax -- is a session. Picking one shows only that
+     file's swings; null = the whole report. Cleared whenever another
+     report is shown, and ignored while a date range is combining reports. */
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  useEffect(() => { setSessionId(null); }, [activeHittingReport?.id]);
+  const sessionFiles = useMemo(() => {
+    if (!activeHittingReport?.content) return [] as { uploadId: string; name?: string; rows?: number; capture: boolean }[];
+    try {
+      const up = JSON.parse(activeHittingReport.content)?.csvUploads ?? {};
+      return existingFilesOf(up.hittrax || null)
+        .filter((f) => f.uploadId)
+        .map((f) => ({ uploadId: f.uploadId, name: f.name, rows: f.rows, capture: (f as { via?: string }).via === 'capture' }));
+    } catch {
+      return [];
+    }
+  }, [activeHittingReport]);
+  /* When each file's swings happened + when it was uploaded (one call). */
+  const [sessionDates, setSessionDates] = useState<Record<string, api.UploadSessionInfo>>({});
+  const sessionKey = sessionFiles.map((f) => f.uploadId).join(',');
+  useEffect(() => {
+    if (!player?.id || !sessionKey) { setSessionDates({}); return; }
+    let cancelled = false;
+    api.getUploadSessions(player.id, sessionKey.split(','))
+      .then((rows) => { if (!cancelled) setSessionDates(Object.fromEntries(rows.map((r) => [r.uploadId, r]))); })
+      .catch(() => { if (!cancelled) setSessionDates({}); });
+    return () => { cancelled = true; };
+  }, [player?.id, sessionKey]);
+  const sessionOptions = useMemo<ReportSession[]>(() => {
+    const day = (iso: string | null | undefined, short = false) => (iso
+      ? new Date(iso).toLocaleDateString('en-US', short
+        ? { ...tzOpt(), month: 'short', day: 'numeric' }
+        : { ...tzOpt(), month: 'short', day: 'numeric', year: 'numeric' })
+      : null);
+    return sessionFiles.map((f) => {
+      const info = sessionDates[f.uploadId];
+      const played = day(info?.firstAt);
+      const uploaded = day(info?.uploadedAt);
+      const kind = f.capture ? 'HitTrax capture' : 'HitTrax CSV';
+      const bits = [
+        kind,
+        played,
+        f.rows != null ? `${f.rows} swing${f.rows === 1 ? '' : 's'}` : null,
+        uploaded && uploaded !== played ? `uploaded ${uploaded}` : null,
+      ].filter(Boolean);
+      return {
+        id: f.uploadId,
+        label: f.name || kind,
+        meta: bits.join(' · '),
+        chip: `Session · ${day(info?.firstAt, true) ?? 'HitTrax'}`,
+      };
+    });
+  }, [sessionFiles, sessionDates]);
+  const activeSession = !aggregating && sessionId && reportUploadIdsAll.includes(sessionId) ? sessionId : null;
+  /* Everything on this tab reads these: one session's file, or the whole report. */
+  const reportUploadIds = useMemo(
+    () => (activeSession ? [activeSession] : reportUploadIdsAll),
+    [activeSession, reportUploadIdsAll],
+  );
+  const swingUploadIds = useMemo(
+    () => (activeSession ? [activeSession] : swingUploadIdsAll),
+    [activeSession, swingUploadIdsAll],
+  );
   /* The Strike Zone map self-reports when the active report carries no
      `strike_zone` metrics (every HitTrax CSV parsed before that column was
      read). When empty its bubble collapses and the spray chart takes the
@@ -265,13 +332,14 @@ export function HittingTab(props: TabProps) {
      since 2026-11) plus any older "HitTrax POI" card uploads -- every window
      report's when the range selector is combining / averaging. */
   const poiIdsFor = useCallback((slot: 'hittrax' | 'hittrax_poi') => {
+    if (activeSession) return slot === 'hittrax' ? [activeSession] : [];
     if (!aggregating || !aggInfo) return getReportUploadIdsForKeys(activeHittingReport, [slot]);
     const set = new Set<string>();
     for (const r of aggInfo.reports) {
       for (const id of getReportUploadIdsForKeys(r, [slot])) set.add(id);
     }
     return [...set];
-  }, [aggregating, aggInfo, activeHittingReport]);
+  }, [aggregating, aggInfo, activeHittingReport, activeSession]);
   const poiFromHitTraxIds = useMemo(() => poiIdsFor('hittrax'), [poiIdsFor]);
   const poiFromPoiCardIds = useMemo(() => poiIdsFor('hittrax_poi'), [poiIdsFor]);
   /* Starts "empty": the column only appears once there is a chart to show,
@@ -1006,6 +1074,9 @@ export function HittingTab(props: TabProps) {
                 onEdit={props.onEditReport}
                 onDownload={(r) => pdfExport.open([r])}
                 onRangeChange={handleRangeChange}
+                sessions={sessionOptions}
+                selectedSessionId={activeSession}
+                onSessionSelect={setSessionId}
               />
             </div>
           </div>

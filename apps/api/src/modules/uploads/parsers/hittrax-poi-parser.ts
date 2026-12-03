@@ -1,4 +1,5 @@
-import { VendorParser, ParseResult, ParsedMetric } from './base-parser';
+import { VendorParser, ParseResult, ParsedMetric, ParseContext } from './base-parser';
+import { parseDeviceDate } from './wall-clock';
 
 /**
  * HitTrax Point of Impact (POI) parser -- the older "HitTrax POI" upload card.
@@ -89,7 +90,7 @@ export class HitTraxPoiParser implements VendorParser {
     return 0;
   }
 
-  parse(rows: Record<string, string>[], recordedAt: Date): ParseResult {
+  parse(rows: Record<string, string>[], recordedAt: Date, ctx?: ParseContext): ParseResult {
     const success: ParsedMetric[] = [];
     const errors: ParseResult['errors'] = [];
 
@@ -100,7 +101,7 @@ export class HitTraxPoiParser implements VendorParser {
     for (let i = 0; i < rows.length; i++) {
       const poi = poiFromRow(rows[i]);
       if (!poi) continue;
-      const rowDate = this.findDate(rows[i]) || recordedAt;
+      const rowDate = this.findDate(rows[i], ctx?.timeZone) || recordedAt;
       success.push({
         playerName: '_hittrax_upload_',
         metricType: 'poi_depth',
@@ -115,12 +116,8 @@ export class HitTraxPoiParser implements VendorParser {
     return { success, errors, totalRows: rows.length };
   }
 
-  private findDate(row: Record<string, string>): Date | null {
-    const raw = cell(row, 'date');
-    if (!raw) return null;
-    const d = new Date(raw.trim());
-    if (!isNaN(d.getTime())) return d;
-    const d2 = new Date(raw.trim().replace(/\.\d+$/, ''));
-    return isNaN(d2.getTime()) ? null : d2;
+  /** The HitTrax PC's zone-less wall clock, read in the academy's time zone. */
+  private findDate(row: Record<string, string>, timeZone?: string | null): Date | null {
+    return parseDeviceDate(cell(row, 'date'), timeZone);
   }
 }
