@@ -9,6 +9,7 @@ import { S3Service } from './s3.service';
 import { BunnyService } from './bunny.service';
 import { Roles, assertPlayerOwnership, AuthenticatedRequest, ParentAllowed, AdminOnly } from '../auth/jwt.guard';
 import { VideoRenditionsService } from './video-renditions.service';
+import { takePresignSlot } from './presign-cap';
 import * as fs from 'fs';
 import * as path from 'path';
 import { v4 as uuid } from 'uuid';
@@ -208,6 +209,8 @@ export class VideosController {
         'Bunny Stream not configured — use POST /api/videos/upload instead.',
       );
     }
+    /* Per-account cap on upload links (see presign-cap.ts). */
+    takePresignSlot(req.user?.sub, req.user?.role);
     const guid = await this.bunny.createVideoObject(String(dto.title || 'Untitled').slice(0, 200));
     const tus = this.bunny.makeTusUpload(guid);
     return { guid, ...tus };

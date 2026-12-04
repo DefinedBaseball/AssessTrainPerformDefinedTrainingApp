@@ -467,7 +467,7 @@ export class InboxService implements OnApplicationBootstrap {
       if (Date.now() - this.lastAttentionAt < ATTENTION_WINDOW_MS) return;
       this.lastAttentionAt = Date.now();
       await this.notifications.notifyAdmins({
-        type: 'REPORT', title: 'An emailed TrackMan report needs attention',
+        type: 'DATA_IMPORT', title: 'An emailed TrackMan report needs attention',
         body: String(o.result.reason || o.result.error || o.result.note || o.status),
         linkUrl: '/settings?tab=integrations', entityId: row.id,
       });

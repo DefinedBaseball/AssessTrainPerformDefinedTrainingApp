@@ -46,6 +46,13 @@ export class ClubTeamsController {
     return this.svc.update(id, dto);
   }
 
+  @Get(':id/usage')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'How many athletes use this club team (COACH only)' })
+  usage(@Param('id') id: string) {
+    return this.svc.usage(id);
+  }
+
   @Delete(':id')
   @Roles('COACH')
   @ApiOperation({ summary: 'Delete a club team (COACH only)' })

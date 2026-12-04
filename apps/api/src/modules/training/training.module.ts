@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MulterModule } from '@nestjs/platform-express';
 import { TrainingService } from './training.service';
+import { CheckInAlertsService } from './check-in-alerts.service';
 import { TrainingController } from './training.controller';
 import { VideosModule } from '../videos/videos.module';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -17,7 +18,8 @@ import { FacilityProgramsModule } from '../facility-programs/facility-programs.m
     VideosModule,
   ],
   controllers: [TrainingController],
-  providers: [TrainingService],
+  /* CheckInAlertsService: the 8 PM "missed check-in" alert to coaches. */
+  providers: [TrainingService, CheckInAlertsService],
   exports: [TrainingService],
 })
 export class TrainingModule {}

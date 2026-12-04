@@ -1,7 +1,7 @@
-import { Controller, Get, Post, Query, Param } from '@nestjs/common';
+import { Body, Controller, Get, Post, Put, Query, Param, Req } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { LeaderboardsService } from './leaderboards.service';
-import { Roles } from '../auth/jwt.guard';
+import { AdminOnly, AuthenticatedRequest, Roles } from '../auth/jwt.guard';
 
 @ApiTags('leaderboards')
 @ApiBearerAuth()
@@ -12,6 +12,7 @@ export class LeaderboardsController {
   @Get()
   @ApiOperation({ summary: 'Get leaderboard by grad year and metric' })
   getLeaderboard(
+    @Req() req: AuthenticatedRequest,
     @Query('gradYear') gradYear: string,
     @Query('metricType') metricType: string,
     @Query('limit') limit?: string,
@@ -19,8 +20,25 @@ export class LeaderboardsController {
     return this.leaderboardsService.getLeaderboard(
       parseInt(gradYear),
       metricType,
-      limit ? parseInt(limit) : 15,
+      limit ? parseInt(limit) : undefined,
+      req.user?.role,
     );
+  }
+
+  /** Settings -> Leaderboards. Any signed-in user may read them (the page
+   *  needs the board list and whether athletes can see it). */
+  @Get('settings')
+  @ApiOperation({ summary: 'Leaderboard settings' })
+  getSettings() {
+    return this.leaderboardsService.getSettings();
+  }
+
+  @Put('settings')
+  @Roles('COACH')
+  @AdminOnly()
+  @ApiOperation({ summary: 'Save leaderboard settings and rebuild the boards (admin)' })
+  saveSettings(@Body() body: unknown) {
+    return this.leaderboardsService.saveSettings(body);
   }
 
   /**
@@ -30,8 +48,8 @@ export class LeaderboardsController {
    */
   @Get('grad-years')
   @ApiOperation({ summary: 'Distinct grad years for the leaderboard filter' })
-  getGradYears() {
-    return this.leaderboardsService.getGradYears();
+  getGradYears(@Req() req: AuthenticatedRequest) {
+    return this.leaderboardsService.getGradYears(req.user?.role);
   }
 
   @Post('recompute')
@@ -53,7 +71,7 @@ export class LeaderboardsController {
   @Get('player/:playerId')
   @Roles('COACH', 'PLAYER')
   @ApiOperation({ summary: 'Get a player\'s ranks across every leaderboard metric' })
-  getPlayerRank(@Param('playerId') playerId: string) {
-    return this.leaderboardsService.getPlayerRank(playerId);
+  getPlayerRank(@Req() req: AuthenticatedRequest, @Param('playerId') playerId: string) {
+    return this.leaderboardsService.getPlayerRank(playerId, req.user?.role);
   }
 }

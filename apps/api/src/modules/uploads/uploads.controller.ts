@@ -8,6 +8,8 @@ import * as XLSX from 'xlsx';
 import { UploadsService } from './uploads.service';
 import { CsvProcessingService } from './csv-processing.service';
 import { readTrackmanPdf } from './parsers/trackman-pdf-read';
+import { extractTrackmanPdf } from './parsers/trackman-pdf-parser';
+import { readTrackmanHeader } from './parsers/trackman-pdf-header';
 import { Roles } from '../auth/jwt.guard';
 
 @ApiTags('uploads')
@@ -119,6 +121,11 @@ export class UploadsController {
    * Body: multipart/form-data with field "file" (the PDF)
    * Query: ?uploadedById=<userId> (required), ?playerId=<id> (required),
    *        ?recordedAt=2024-03-15 (optional)
+   *
+   * Pitches are dated by the session date PRINTED on the report (same as an
+   * emailed report), so a PDF added days later still lands on the day it was
+   * thrown. `recordedAt` (the report's date) is only the fallback for a PDF
+   * whose header can't be read.
    */
   @Post('trackman-pdf')
   @Roles('COACH')
@@ -144,9 +151,14 @@ export class UploadsController {
     await this.uploadsService.updateUploadStatus(upload.id, { status: 'PROCESSING' });
 
     try {
-      const when = recordedAt ? new Date(recordedAt) : new Date();
       // Same reader as the email inbox (see parsers/trackman-pdf-read.ts).
-      const { result } = await readTrackmanPdf(file.buffer, when);
+      const pages = await extractTrackmanPdf(file.buffer);
+      const header = readTrackmanHeader(pages);
+      const fallback = recordedAt ? new Date(recordedAt) : new Date();
+      const when = header.sessionDate
+        ? new Date(`${header.sessionDate}T12:00:00Z`)
+        : (Number.isNaN(fallback.getTime()) ? new Date() : fallback);
+      const { result } = await readTrackmanPdf(file.buffer, when, pages);
 
       if (result.totalRows === 0) {
         throw new Error('No pitch data found — could not read the per-pitch table or the "Stats by pitch type" table from this PDF.');
@@ -176,6 +188,8 @@ export class UploadsController {
         totalRows: result.totalRows,
         metricsCreated,
         pitchTypes,
+        /* The date printed on the report (YYYY-MM-DD), when it could be read. */
+        sessionDate: header.sessionDate ?? null,
       };
     } catch (error: any) {
       await this.uploadsService.updateUploadStatus(upload.id, {

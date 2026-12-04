@@ -11,6 +11,7 @@ import { ProfilePhotoPicker } from '@/components/ProfilePhotoPicker';
 import { AthleteAvatar } from '@/components/AthleteAvatar';
 import { PendingInvites, type PendingInviteRow } from '@/components/PendingInvites';
 import { AcademyTab } from './AcademyTab';
+import { LeaderboardSettingsTab } from './LeaderboardSettingsTab';
 import { DrillsTab } from './DrillsTab';
 import { ProgramsTab } from './ProgramsTab';
 import { JournalTab } from './JournalTab';
@@ -30,10 +31,14 @@ const ReportModal = nextDynamic(
   { ssr: false },
 );
 
-import { getAllCameraLabels, setCameraLabel } from '@/lib/camera-labels';
+import {
+  getAllCameraLabels, setCameraLabel, syncCameraSettings, getRecordingQuality, setRecordingQuality,
+  type RecordingQuality,
+} from '@/lib/camera-labels';
 import { tzOpt } from '@/lib/academy';
+import { useTheme, type Theme } from '@/lib/theme-context';
 
-type TabKey = 'account' | 'notifications' | 'data' | 'teams' | 'drills' | 'programs' | 'journal' | 'cameras' | 'myProfile' | 'staff' | 'academy' | 'integrations' | 'lifting';
+type TabKey = 'account' | 'notifications' | 'data' | 'teams' | 'drills' | 'programs' | 'journal' | 'cameras' | 'myProfile' | 'staff' | 'academy' | 'integrations' | 'lifting' | 'leaderboards';
 
 export default function SettingsPage() {
   const router = useRouter();
@@ -78,6 +83,9 @@ export default function SettingsPage() {
     /* Admin-only "Academy" tab — name, logos, contact info, email wording,
        reply-to, new-athlete switch, time zone. */
     ...(isAdmin ? ([{ key: 'academy' as TabKey, label: 'Academy' }]) : []),
+    /* Admin-only "Leaderboards" tab -- which boards show, board size, whose
+       results count and whether athletes can see them. */
+    ...(isAdmin ? ([{ key: 'leaderboards' as TabKey, label: 'Leaderboards' }]) : []),
     /* Integrations: the Connections list (status + sales-rep contacts, which
        replaced the Data & Integrations tab) for coaches; API keys and what
        partners sent stay Admin-only. Hidden from viewers. */
@@ -128,6 +136,7 @@ export default function SettingsPage() {
       {tab === 'journal' && isCoach && <JournalTab />}
       {tab === 'staff' && isAdmin && <StaffTab />}
       {tab === 'academy' && isAdmin && <AcademyTab />}
+      {tab === 'leaderboards' && isAdmin && <LeaderboardSettingsTab />}
       {tab === 'integrations' && isEditorCoach && <IntegrationsTab isAdmin={isAdmin} />}
       {tab === 'lifting' && isEditorCoach && <LiftingTab />}
       {tab === 'cameras' && isEditorCoach && <CamerasTab />}
@@ -147,11 +156,44 @@ export default function SettingsPage() {
    "Grant camera access" button when needed so coaches see actual
    names like "Logitech BRIO" instead of "Camera 1" / "Camera 2".
    ──────────────────────────────────────────────────────────────── */
+/* Recording quality choices (Settings → Cameras). Phones and tablets top
+   out at 60 fps at 1080p whatever is picked here. */
+const QUALITY_OPTIONS: { value: RecordingQuality; label: string; sub: string }[] = [
+  { value: 'high', label: 'High speed', sub: '1080p, up to 240 fps on desktop high-speed cameras (60 fps on phones and iPads). Biggest files.' },
+  { value: 'standard', label: 'Standard', sub: '1080p, up to 60 fps on every device. Smaller desktop files.' },
+  { value: 'saver', label: 'Data saver', sub: '720p, up to 30 fps. Smallest files and uploads.' },
+];
+
 function CamerasTab() {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const [labels, setLabels] = useState<Record<string, string>>(() => getAllCameraLabels());
+  const [labels, setLabels] = useState(() => getAllCameraLabels());
+  const [quality, setQuality] = useState<RecordingQuality>(() => getRecordingQuality());
+  const [qualityMsg, setQualityMsg] = useState('');
   const [permissionState, setPermissionState] = useState<'unknown' | 'granted' | 'denied'>('unknown');
   const [refreshKey, setRefreshKey] = useState(0);
+
+  /* Names + quality are academy-wide (saved on the server): load the
+     latest, and follow changes saved while this tab is open. */
+  useEffect(() => {
+    const reread = () => { setLabels(getAllCameraLabels()); setQuality(getRecordingQuality()); };
+    void syncCameraSettings().then(reread);
+    window.addEventListener('camera-labels:changed', reread);
+    return () => window.removeEventListener('camera-labels:changed', reread);
+  }, []);
+
+  const pickQuality = async (q: RecordingQuality) => {
+    const prev = quality;
+    setQuality(q);
+    setQualityMsg('');
+    try {
+      await setRecordingQuality(q);
+      setQualityMsg('Saved');
+      window.setTimeout(() => setQualityMsg(''), 1500);
+    } catch (e: any) {
+      setQuality(prev);
+      setQualityMsg(e?.message || 'Could not save');
+    }
+  };
 
   /* Refresh the device list. Calls enumerateDevices() and filters
      to video inputs only. Re-runs when `refreshKey` bumps (after
@@ -202,17 +244,14 @@ function CamerasTab() {
     }
   }
 
-  function handleLabelChange(deviceId: string, newLabel: string) {
-    setCameraLabel(deviceId, newLabel);
-    /* Update the local mirror so the input re-renders with the new
-       value immediately (the shared helper is the source of truth
-       for everyone else). */
-    setLabels((prev) => {
-      const next = { ...prev };
-      if (newLabel.trim()) next[deviceId] = newLabel.trim();
-      else delete next[deviceId];
-      return next;
-    });
+  /* Two connected cameras with the same hardware name (two of the same
+     model) can't be told apart on another computer, so their names are
+     only kept for this browser's device ids. */
+  const hardwareCount = (hw: string) => devices.filter((d) => d.label === hw).length;
+
+  function handleLabelChange(d: MediaDeviceInfo, newLabel: string) {
+    setCameraLabel(d.deviceId, newLabel, d.label, !!d.label && hardwareCount(d.label) === 1);
+    setLabels(getAllCameraLabels());
   }
 
   return (
@@ -223,7 +262,8 @@ function CamerasTab() {
           Type a friendly name for each connected camera (OBS-style).
           Names are used by Live Training&apos;s multi-angle recording —
           each saved clip&apos;s title appends the camera label so the
-          gallery reads at a glance.
+          gallery reads at a glance. Names are saved for the whole academy,
+          so they follow each camera to any computer it&apos;s plugged into.
         </p>
 
         {permissionState !== 'granted' && (
@@ -249,7 +289,7 @@ function CamerasTab() {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {devices.map((d, i) => {
             const fallback = d.label || `Camera ${i + 1}`;
-            const saved = labels[d.deviceId] || '';
+            const saved = labels.byId[d.deviceId] || (d.label && hardwareCount(d.label) === 1 ? labels.byLabel[d.label] : '') || '';
             return (
               <div
                 key={d.deviceId || i}
@@ -279,7 +319,7 @@ function CamerasTab() {
                   type="text"
                   placeholder="e.g. Side Angle, Bullpen Mound, Cage Front"
                   value={saved}
-                  onChange={(e) => handleLabelChange(d.deviceId, e.target.value)}
+                  onChange={(e) => handleLabelChange(d, e.target.value)}
                   style={{
                     background: 'rgba(255,255,255,0.04)',
                     border: '1px solid var(--border)',
@@ -298,11 +338,91 @@ function CamerasTab() {
         </div>
         )}
       </div>
+
+      <div className={styles.card}>
+        <h2 className={styles.cardTitle}>
+          Recording quality
+          {qualityMsg && (
+            <span style={{ marginLeft: 8, fontSize: rem(12), fontWeight: 600, color: qualityMsg === 'Saved' ? '#34D399' : '#E11D48' }}>
+              {qualityMsg}
+            </span>
+          )}
+        </h2>
+        <p className={styles.cardDesc}>
+          What the app&apos;s own recorders ask the camera for: Live Training, Live At-Bat and
+          Record video on a player profile. Applies to every coach and device.
+        </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {QUALITY_OPTIONS.map((o) => (
+            <label
+              key={o.value}
+              style={{
+                display: 'flex', alignItems: 'flex-start', gap: 10, cursor: 'pointer',
+                padding: '10px 12px', borderRadius: 8,
+                border: `1px solid ${quality === o.value ? 'var(--accent)' : 'var(--border)'}`,
+              }}
+            >
+              <input
+                type="radio"
+                name="recording-quality"
+                checked={quality === o.value}
+                onChange={() => void pickQuality(o.value)}
+                style={{ marginTop: 3 }}
+              />
+              <span>
+                <span style={{ display: 'block', fontSize: rem(13), fontWeight: 700, color: 'var(--text)' }}>{o.label}</span>
+                <span style={{ display: 'block', fontSize: rem(12), color: 'var(--text-muted)', marginTop: 2 }}>{o.sub}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
 
 /* ─── Account ──────────────────────────────────────────────── */
+
+/* Light / Dark / Mixed (was the sidebar's cycle button). Saved per device,
+   like before -- a phone and the facility TV can each keep their own. */
+const APPEARANCE_OPTIONS: { value: Theme; label: string; sub: string }[] = [
+  { value: 'light', label: 'Light', sub: 'Light bubbles on a light background' },
+  { value: 'dark', label: 'Dark', sub: 'Dark bubbles on a dark background' },
+  { value: 'mixed', label: 'Mixed', sub: 'Dark bubbles on a light background' },
+];
+
+function AppearanceCard() {
+  const { theme: current, setTheme } = useTheme();
+  return (
+    <div className={styles.card}>
+      <h3 className={styles.cardTitle}>Appearance</h3>
+      <p className={styles.cardDesc}>How the app looks on this device.</p>
+      <div role="radiogroup" aria-label="Appearance" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+        {APPEARANCE_OPTIONS.map((o) => {
+          const on = current === o.value;
+          return (
+            <button
+              key={o.value}
+              type="button"
+              role="radio"
+              aria-checked={on}
+              onClick={() => setTheme(o.value)}
+              style={{
+                textAlign: 'left', cursor: 'pointer', padding: '10px 12px', borderRadius: 10,
+                border: `1px solid ${on ? 'var(--accent)' : 'var(--border)'}`,
+                background: on ? 'rgba(127,127,127,0.12)' : 'transparent',
+                color: 'var(--text)', fontFamily: 'inherit',
+              }}
+            >
+              <span style={{ display: 'block', fontSize: rem(13), fontWeight: 700 }}>{o.label}</span>
+              <span style={{ display: 'block', fontSize: rem(11), color: 'var(--text-muted)', marginTop: 2 }}>{o.sub}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function AccountTab({ user, onLogout, isCoach }: { user: any; onLogout: () => void; isCoach: boolean }) {
   const { refresh, isAdmin, isViewer, isParent } = useAuth();
@@ -508,6 +628,8 @@ function AccountTab({ user, onLogout, isCoach }: { user: any; onLogout: () => vo
         {profileErr && <div className={`${styles.feedback} ${styles.feedbackErr}`}>{profileErr}</div>}
         {profileMsg && <div className={`${styles.feedback} ${styles.feedbackOk}`}>{profileMsg}</div>}
       </div>
+
+      <AppearanceCard />
 
       <form className={styles.card} onSubmit={savePassword} autoComplete="off">
         <h3 className={styles.cardTitle}>Change password</h3>
@@ -1120,6 +1242,10 @@ function StaffTab() {
                     </span>
                     <span className={styles.rowSub}>
                       {c.email}{c.position ? ` · ${c.position}` : ''} · Added {new Date(c.createdAt).toLocaleDateString(undefined, tzOpt())}
+                      {' · '}
+                      {c.lastLoginAt
+                        ? `Last sign-in ${new Date(c.lastLoginAt).toLocaleString(undefined, { ...tzOpt(), month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+                        : 'Never signed in'}
                     </span>
                   </div>
                   <div className={styles.staffActions}>
@@ -1291,7 +1417,8 @@ const NOTIF_CHANNELS: { key: keyof api.NotifChannelPrefs; label: string; sub: st
   { key: 'email', label: 'Email', sub: 'Your login email' },
 ];
 const NOTIF_CHANNEL_DEFAULTS: api.NotifChannelPrefs = { app: true, email: true, phone: false };
-const NOTIF_SUBJECTS_PLAYER = [
+type NotifSubject = { key: string; label: string; adminOnly?: boolean; sub?: string };
+const NOTIF_SUBJECTS_PLAYER: NotifSubject[] = [
   { key: 'ANNOUNCEMENT', label: 'Dashboard Announcements' },
   { key: 'SCHEDULE', label: 'Training Schedule Updates' },
   { key: 'REPORT', label: 'New Reports' },
@@ -1299,29 +1426,36 @@ const NOTIF_SUBJECTS_PLAYER = [
   { key: 'COACH_REVIEW', label: 'Coach Reviews' },
 ];
 /* adminOnly: only admins receive these (they're the ones who can act). */
-const NOTIF_SUBJECTS_COACH: { key: string; label: string; adminOnly?: boolean }[] = [
+const NOTIF_SUBJECTS_COACH: NotifSubject[] = [
   { key: 'ANNOUNCEMENT', label: 'Dashboard Posts' },
   { key: 'ACCOUNT_REQUEST', label: 'Account Creation Requests', adminOnly: true },
+  { key: 'PARENT_LINK_REQUEST', label: 'Parent Link Requests', adminOnly: true },
   { key: 'INVITE_ACCEPTED', label: 'Invites Accepted' },
   { key: 'ACCOUNT_DELETION', label: 'Account Deletion Requests', adminOnly: true },
   { key: 'VIDEO', label: 'Athlete Video Uploads' },
   { key: 'INQUIRY', label: 'New Inquiries' },
   { key: 'MESSAGE', label: 'New Messages' },
   { key: 'PROFILE_UPDATE', label: 'Athlete Profile & Stats Updates' },
+  { key: 'CHECK_IN_ALERT', label: 'Check-In Alerts', sub: 'Low ratings (1–2 of 5) right away · missed check-ins at 8 PM' },
+  { key: 'JOURNAL_ENTRY', label: 'Athlete Journal Entries' },
+  { key: 'DATA_IMPORT', label: 'VALD, MOVE & TrackMan Imports', sub: 'Automatic VALD pulls · unmatched MOVE sessions or emailed reports' },
 ];
 /* Subjects that are also emailed (must match the API's EMAIL_SUBJECTS for
    coaches). Others are in-app only. */
-const EMAIL_SUBJECTS = new Set(['ACCOUNT_REQUEST', 'ACCOUNT_DELETION', 'INQUIRY', 'MESSAGE', 'VIDEO', 'PROFILE_UPDATE']);
+const EMAIL_SUBJECTS = new Set([
+  'ACCOUNT_REQUEST', 'PARENT_LINK_REQUEST', 'ACCOUNT_DELETION', 'INQUIRY', 'MESSAGE', 'VIDEO', 'PROFILE_UPDATE',
+  'DATA_IMPORT', 'CHECK_IN_ALERT', 'JOURNAL_ENTRY',
+]);
 /* Alerts that can come often: their email starts off until turned on
    (matches the API's EMAIL_DEFAULT_OFF). */
-const EMAIL_DEFAULT_OFF = new Set(['MESSAGE', 'VIDEO', 'PROFILE_UPDATE']);
+const EMAIL_DEFAULT_OFF = new Set(['MESSAGE', 'VIDEO', 'PROFILE_UPDATE', 'CHECK_IN_ALERT', 'JOURNAL_ENTRY']);
 const channelDefault = (subject: string, channel: keyof api.NotifChannelPrefs) =>
   channel === 'email' ? !EMAIL_DEFAULT_OFF.has(subject) : NOTIF_CHANNEL_DEFAULTS[channel];
 
 function NotificationsTab({ isCoach }: { isCoach: boolean }) {
   const { isAdmin } = useAuth();
   const subjects = (isCoach ? NOTIF_SUBJECTS_COACH : NOTIF_SUBJECTS_PLAYER)
-    .filter((s) => !('adminOnly' in s && s.adminOnly) || isAdmin);
+    .filter((s) => !s.adminOnly || isAdmin);
   const [prefs, setPrefs] = useState<api.NotificationPrefs>({});
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
@@ -1361,7 +1495,7 @@ function NotificationsTab({ isCoach }: { isCoach: boolean }) {
   if (loading) {
     return (
       <div className={styles.section}>
-        <div className={styles.card}><div className={styles.empty}>Loading preferences\u2026</div></div>
+        <div className={styles.card}><div className={styles.empty}>Loading preferences…</div></div>
       </div>
     );
   }
@@ -1390,7 +1524,7 @@ function NotificationsTab({ isCoach }: { isCoach: boolean }) {
             {subjects.map((s) => {
               /* Account requests are mandatory in-app so a coach can never
                  miss a pending player \u2014 lock that one toggle on. */
-              const locked = ch.key === 'app' && s.key === 'ACCOUNT_REQUEST';
+              const locked = ch.key === 'app' && (s.key === 'ACCOUNT_REQUEST' || s.key === 'PARENT_LINK_REQUEST');
               /* Subjects that aren't emailed show "In-app only" instead of a switch. */
               const emailNotWired = ch.key === 'email' && !EMAIL_SUBJECTS.has(s.key);
               const on = locked || isOn(s.key, ch.key);
@@ -1398,7 +1532,8 @@ function NotificationsTab({ isCoach }: { isCoach: boolean }) {
                 <div key={s.key} className={styles.row}>
                   <div className={styles.rowLabel}>
                     <span className={styles.rowTitle}>{s.label}</span>
-                    {locked && <span className={styles.rowSub}>Always on \u00b7 required</span>}
+                    {locked && <span className={styles.rowSub}>Always on · required</span>}
+                    {!locked && ch.key === 'app' && s.sub && <span className={styles.rowSub}>{s.sub}</span>}
                   </div>
                   {emailNotWired ? (
                     <span
@@ -1446,12 +1581,43 @@ function TeamsAndCollegesTab() {
         description="Schools that appear as commitment options on player profiles."
         addLabel="Add College"
       />
+      <EntityCrudCard
+        kind="highSchool"
+        title="High Schools"
+        description="Schools the High School box on athlete profiles suggests as you type. Renaming one here renames it on every athlete who lists it."
+        addLabel="Add High School"
+      />
     </div>
   );
 }
 
-type EntityKind = 'clubTeam' | 'college';
+type EntityKind = 'clubTeam' | 'college' | 'highSchool';
 type EntityRecord = ClubTeam | College;
+
+/* The three lists share one card; this picks the right endpoints. All three
+   are stored on athletes by NAME, so rename/delete carry to them. */
+const ENTITY_API: Record<EntityKind, {
+  list: () => Promise<EntityRecord[]>;
+  create: (d: ClubTeamInput | CollegeInput) => Promise<unknown>;
+  update: (id: string, d: ClubTeamInput | CollegeInput) => Promise<{ athletesUpdated?: number }>;
+  remove: (id: string) => Promise<{ athletesCleared: number }>;
+  usage: (id: string) => Promise<{ athletes: number }>;
+  what: string;
+  placeholder: string;
+}> = {
+  clubTeam: {
+    list: api.getClubTeams, create: api.createClubTeam, update: api.updateClubTeam, remove: api.deleteClubTeam,
+    usage: api.getClubTeamUsage, what: 'club team', placeholder: 'Canes National',
+  },
+  college: {
+    list: api.getColleges, create: api.createCollege, update: api.updateCollege, remove: api.deleteCollege,
+    usage: api.getCollegeUsage, what: 'commitment', placeholder: 'University of Florida',
+  },
+  highSchool: {
+    list: api.getHighSchools, create: api.createHighSchool, update: api.updateHighSchool, remove: api.deleteHighSchool,
+    usage: api.getHighSchoolUsage, what: 'high school', placeholder: 'Lincoln High School',
+  },
+};
 
 function EntityCrudCard({
   kind,
@@ -1492,7 +1658,7 @@ function EntityCrudCard({
     setLoading(true);
     setError('');
     try {
-      const list = kind === 'clubTeam' ? await api.getClubTeams() : await api.getColleges();
+      const list = await ENTITY_API[kind].list();
       setRecords(list);
     } catch (e: any) {
       setError(e?.message || `Failed to load ${title.toLowerCase()}`);
@@ -1585,13 +1751,12 @@ function EntityCrudCard({
         ...(kind === 'college' ? { division: formDivision || null } : {}),
       };
       if (editingId === 'new') {
-        if (kind === 'clubTeam') await api.createClubTeam(payload);
-        else await api.createCollege(payload);
+        await ENTITY_API[kind].create(payload);
         setFeedback(`${title.replace(/s$/, '')} added.`);
       } else if (editingId) {
-        if (kind === 'clubTeam') await api.updateClubTeam(editingId, payload);
-        else await api.updateCollege(editingId, payload);
-        setFeedback('Saved.');
+        const res = await ENTITY_API[kind].update(editingId, payload);
+        const n = res.athletesUpdated ?? 0;
+        setFeedback(n > 0 ? `Saved. Updated ${n} athlete${n === 1 ? '' : 's'} to the new name.` : 'Saved.');
       }
       cancel();
       await load();
@@ -1603,12 +1768,42 @@ function EntityCrudCard({
     }
   }
 
-  async function remove(id: string, name: string) {
-    if (!confirm(`Delete "${name}"? This cannot be undone.`)) return;
+  const [importing, setImporting] = useState(false);
+  async function addFromAthletes() {
+    setImporting(true);
+    setError('');
     try {
-      if (kind === 'clubTeam') await api.deleteClubTeam(id);
-      else await api.deleteCollege(id);
+      const { added } = await api.addHighSchoolsFromAthletes();
       await load();
+      setFeedback(added ? `Added ${added} school${added === 1 ? '' : 's'} from athlete profiles.` : 'Every school on athlete profiles is already on the list.');
+      setTimeout(() => setFeedback(''), 3500);
+    } catch (e: any) {
+      setError(e?.message || 'Could not add schools');
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function remove(id: string, name: string) {
+    /* Athletes store the name, so deleting clears it from them: say how
+       many first. */
+    let used = 0;
+    try {
+      used = (await ENTITY_API[kind].usage(id)).athletes;
+    } catch { /* count unavailable -- still ask */ }
+    const what = ENTITY_API[kind].what;
+    const warn = used > 0
+      ? `\n\n${used} athlete${used === 1 ? '' : 's'} ${used === 1 ? 'has' : 'have'} this as their ${what}. It will be removed from ${used === 1 ? 'their profile' : 'their profiles'}.`
+      : '';
+    if (!confirm(`Delete "${name}"? This cannot be undone.${warn}`)) return;
+    try {
+      const res = await ENTITY_API[kind].remove(id);
+      await load();
+      const n = res?.athletesCleared ?? 0;
+      if (n > 0) {
+        setFeedback(`Deleted. Removed from ${n} athlete${n === 1 ? '' : 's'}.`);
+        setTimeout(() => setFeedback(''), 3500);
+      }
     } catch (e: any) {
       setError(e?.message || 'Delete failed');
     }
@@ -1678,7 +1873,15 @@ function EntityCrudCard({
           <p className={styles.cardDesc} style={{ marginBottom: 0 }}>{description}</p>
         </div>
         {editingId === null && (
-          <button className={styles.btn} onClick={openAdd}>+ {addLabel}</button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {kind === 'highSchool' && (
+              <button className={styles.btnSecondary} onClick={() => void addFromAthletes()} disabled={importing}
+                title="Adds every school already typed on athlete profiles">
+                {importing ? 'Adding…' : 'Add from athletes'}
+              </button>
+            )}
+            <button className={styles.btn} onClick={openAdd}>+ {addLabel}</button>
+          </div>
         )}
       </div>
 
@@ -1707,7 +1910,7 @@ function EntityCrudCard({
               className={styles.input}
               value={formName}
               onChange={(e) => setFormName(e.target.value)}
-              placeholder={kind === 'clubTeam' ? 'Canes National' : 'University of Florida'}
+              placeholder={ENTITY_API[kind].placeholder}
               autoFocus
             />
           </div>

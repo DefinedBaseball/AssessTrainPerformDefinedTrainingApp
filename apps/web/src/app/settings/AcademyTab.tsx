@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as api from '@/lib/api';
 import { useAcademy } from '@/lib/academy';
 import styles from './page.module.css';
+import { ExportDataCard } from './ExportDataCard';
 
 const US_ZONES: Array<{ value: string; label: string }> = [
   { value: 'America/New_York', label: 'Eastern Time' },
@@ -229,6 +230,9 @@ export function AcademyTab() {
           {saving ? 'Saving…' : 'Save Academy Settings'}
         </button>
       </div>
+
+      {/* ── Export all data (separate from the save bar) ── */}
+      <ExportDataCard />
 
       {emailsOpen && <EmailEditor onClose={() => setEmailsOpen(false)} />}
     </div>

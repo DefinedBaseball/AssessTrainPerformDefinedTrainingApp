@@ -837,3 +837,38 @@
 /* Settings -> Lifting: layout-editor fields fit their grid cell (the
    default .input keeps a 220px minimum, which overflows narrow cells). */
 .liftingEditor .input { min-width: 0; width: 100%; box-sizing: border-box; }
+
+/* Settings → Integrations → Connections on phones: each row becomes a
+   stacked card with its column name above each value, instead of a wide
+   table with the Status / Last data in columns cut off. (!important: the
+   cells carry inline padding / widths for the desktop table.) */
+@media (max-width: 700px) {
+  .connTable,
+  .connTable tbody,
+  .connTable tr,
+  .connTable td { display: block; width: 100%; }
+  .connTable thead { display: none; }
+  .connTable tr {
+    border: 1px solid var(--border) !important;
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .connTable td {
+    padding: 4px 0 !important;
+    min-width: 0 !important;
+    text-align: left !important;
+    white-space: normal !important;
+  }
+  .connTable td[data-empty] { display: none; }
+  .connTable td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+}

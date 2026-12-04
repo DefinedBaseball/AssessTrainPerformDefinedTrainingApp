@@ -1,18 +1,32 @@
 import { Controller, Get, Post, Put, Delete, Body, Param, Query, Request } from '@nestjs/common';
 import { AnalyticsService, ChartConfigDto } from './analytics.service';
 import { ValdService } from '../lifting/vald.service';
+import { BunnyService } from '../videos/bunny.service';
+import { MailService } from '../mail/mail.service';
 import { Roles, assertPlayerOwnership, AuthenticatedRequest, ParentAllowed } from '../auth/jwt.guard';
 
 @Controller('analytics')
 export class AnalyticsController {
-  constructor(private analytics: AnalyticsService, private vald: ValdService) {}
+  constructor(
+    private analytics: AnalyticsService,
+    private vald: ValdService,
+    private bunny: BunnyService,
+    private mail: MailService,
+  ) {}
 
   /** Settings -> Integrations "Connections": every data source's status (coaches). */
   @Get('connections')
   @Roles('COACH')
   async connections() {
     const v = await this.vald.connectionStatus().catch(() => null);
-    return this.analytics.connections(v);
+    return this.analytics.connections(v, { bunnyConfigured: this.bunny.isConfigured(), mail: this.mail.status() });
+  }
+
+  /** Data -> Academy Percentiles: the academy's own age-group percentiles. */
+  @Get('academy-percentiles')
+  @Roles('COACH')
+  academyPercentiles(@Query('window') window?: string) {
+    return this.analytics.academyPercentiles(window);
   }
 
   @Get('columns')

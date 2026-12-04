@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { INTEGRATION_PROVIDERS, providerBySlug } from './integration-providers';
 import { MOVE_PROVIDER, MoveProcessor } from './move/move.processor';
+import { NotificationsService } from '../notifications/notifications.service';
 import { parseMoveSession } from './move/move-session';
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -41,7 +42,7 @@ export interface AuthedIntegrationKey {
 
 @Injectable()
 export class IntegrationsService {
-  constructor(private prisma: PrismaService, private move: MoveProcessor) {}
+  constructor(private prisma: PrismaService, private move: MoveProcessor, private notifications: NotificationsService) {}
 
   providers() {
     return INTEGRATION_PROVIDERS;
@@ -140,6 +141,16 @@ export class IntegrationsService {
     /* Place it right away. The delivery is already stored, so a processing
        problem never fails the partner's request -- it shows in the log. */
     const processing = await this.processIfMapped(row.id, key.provider, kind);
+    if (processing === 'unmatched' && key.mode === 'live') {
+      /* One bell entry per half day however many sessions miss. */
+      void this.notifications.notifyAllCoachesOnce({
+        type: 'DATA_IMPORT',
+        title: 'A MOVE session couldn’t be matched to an athlete',
+        body: 'Link the MOVE athlete to one of ours in Settings → Integrations, and it files itself (and any others from them).',
+        linkUrl: '/settings?tab=integrations',
+        entityId: 'move-unmatched',
+      }, 12 * 3600_000);
+    }
     return { status: 'received' as const, deliveryId: row.id, receivedAt: row.createdAt, ...(processing ? { processing } : {}) };
   }
 

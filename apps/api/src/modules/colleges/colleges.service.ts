@@ -58,11 +58,42 @@ export class CollegesService {
     return this.present(await this.prisma.college.create({ data: this.withoutEchoedLogo(data) }));
   }
 
+  /* Athletes store their commitment as the college's NAME (Player.collegeCommit),
+     so a rename is carried to every athlete committed to it, and a delete
+     clears it from them -- otherwise profiles keep a name that is no longer
+     on the list (and lose the logo / leaderboard label). */
+
   async update(id: string, data: { name?: string; logoUrl?: string | null; websiteUrl?: string | null; division?: string | null }) {
-    return this.present(await this.prisma.college.update({ where: { id }, data: this.withoutEchoedLogo(data) }));
+    const before = await this.prisma.college.findUnique({ where: { id }, select: { name: true } });
+    if (!before) throw new NotFoundException('College not found');
+    const clean = this.withoutEchoedLogo(data);
+    const newName = typeof clean.name === 'string' ? clean.name.trim() : undefined;
+    if (newName !== undefined) clean.name = newName;
+    if (!newName || newName === before.name) {
+      return { ...this.present(await this.prisma.college.update({ where: { id }, data: clean })), athletesUpdated: 0 };
+    }
+    const [college, moved] = await this.prisma.$transaction([
+      this.prisma.college.update({ where: { id }, data: clean }),
+      this.prisma.player.updateMany({ where: { collegeCommit: before.name }, data: { collegeCommit: newName } }),
+    ]);
+    return { ...this.present(college), athletesUpdated: moved.count };
   }
 
-  remove(id: string) {
-    return this.prisma.college.delete({ where: { id } });
+  /** How many athletes list this college as their commitment (the delete
+   *  confirm says so before anything is removed). */
+  async usage(id: string) {
+    const c = await this.prisma.college.findUnique({ where: { id }, select: { name: true } });
+    if (!c) throw new NotFoundException('College not found');
+    return { athletes: await this.prisma.player.count({ where: { collegeCommit: c.name } }) };
+  }
+
+  async remove(id: string) {
+    const c = await this.prisma.college.findUnique({ where: { id }, select: { name: true } });
+    if (!c) throw new NotFoundException('College not found');
+    const [cleared] = await this.prisma.$transaction([
+      this.prisma.player.updateMany({ where: { collegeCommit: c.name }, data: { collegeCommit: null } }),
+      this.prisma.college.delete({ where: { id } }),
+    ]);
+    return { ok: true, athletesCleared: cleared.count };
   }
 }

@@ -11,22 +11,12 @@ import eduStyles from '../education/page.module.css';
 import dashStyles from '../page.module.css';
 import theme from '../dashTheme.module.css';
 import { EduHeader, IconPodium } from '../education/EduHeader';
+import { LEADERBOARD_METRIC_TYPES } from '@/lib/leaderboard-metrics';
 
 /* ── Metric definitions ── */
 
-const METRIC_TYPES = [
-  { key: 'max_exit_velo', label: 'Max Exit Velo', unit: 'mph' },
-  { key: 'avg_exit_velo', label: 'Avg Exit Velo', unit: 'mph' },
-  { key: 'max_bat_speed', label: 'Max Bat Speed', unit: 'mph' },
-  { key: 'fb_max_velo', label: 'FB Max Velo', unit: 'mph' },
-  { key: 'infield_velo', label: 'Infield Velo', unit: 'mph' },
-  { key: 'outfield_velo', label: 'Outfield Velo', unit: 'mph' },
-  { key: 'catcher_velo', label: 'Catcher Velo', unit: 'mph' },
-  { key: 'pop_time', label: 'Pop Time', unit: 'sec' },
-  { key: 'jump_height', label: 'Jump Height', unit: 'in' },
-  { key: 'sprint_60', label: '60-Yard Dash', unit: 'sec' },
-  { key: 'sprint_10', label: '10-Yard Sprint', unit: 'sec' },
-];
+/* Every board; Settings -> Leaderboards picks which ones show. */
+const METRIC_TYPES = LEADERBOARD_METRIC_TYPES;
 
 type MetricDef = (typeof METRIC_TYPES)[number];
 
@@ -115,6 +105,21 @@ export default function LeaderboardPage() {
   /* Opens on All Ages (sentinel 0 -- every class ranked together). */
   const [gradYear, setGradYear] = useState<number | null>(0);
   const [metricType, setMetricType] = useState('max_exit_velo');
+  /* Settings -> Leaderboards: which boards show, and whether athletes may
+     see the page at all. */
+  const [lbSettings, setLbSettings] = useState<api.LeaderboardSettings | null>(null);
+  const shownMetrics = useMemo(
+    () => (lbSettings ? METRIC_TYPES.filter((m) => lbSettings.metrics.includes(m.key)) : METRIC_TYPES),
+    [lbSettings],
+  );
+  useEffect(() => {
+    if (!user) return;
+    api.getLeaderboardSettings().then(setLbSettings).catch(() => {});
+  }, [user]);
+  /* If the open board was turned off, move to the first one still shown. */
+  useEffect(() => {
+    if (shownMetrics.length && !shownMetrics.some((m) => m.key === metricType)) setMetricType(shownMetrics[0].key);
+  }, [shownMetrics, metricType]);
   /* All Age Groups: every class side by side (top 5 each) instead of one
      class's full board. The page opens on it; turning it off shows one
      board, starting on All Ages. */
@@ -235,6 +240,17 @@ export default function LeaderboardPage() {
 
   if (isLoading || !user) return null;
 
+  if (!isCoach && lbSettings && !lbSettings.athletesCanView) {
+    return (
+      <div className={`${eduStyles.page} ${dashStyles.coachDash}`}>
+        <EduHeader tone="light" chipInline icon={<IconPodium />} eyebrow="Rankings" title="Leaderboards" />
+        <div className={theme.bubble} style={{ padding: 20 }}>
+          <p className={styles.noYears}>Leaderboards aren&apos;t available right now.</p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={`${eduStyles.page} ${dashStyles.coachDash}`}>
       {/* ── Header ── */}
@@ -315,7 +331,7 @@ export default function LeaderboardPage() {
             value={metricType}
             onChange={e => setMetricType(e.target.value)}
           >
-            {METRIC_TYPES.map(m => (
+            {shownMetrics.map(m => (
               <option key={m.key} value={m.key}>{m.label}</option>
             ))}
           </select>

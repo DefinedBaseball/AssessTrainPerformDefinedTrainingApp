@@ -27,6 +27,7 @@ import * as api from '@/lib/api';
 import styles from './page.module.css';
 import { VideoQualityCard } from './VideoQualityCard';
 import { InboxCard } from './InboxCard';
+import { SecurityPolicyCard } from './SecurityPolicyCard';
 
 /** The permanent public address of the API (custom domain on Render). */
 const API_BASE = (process.env.NEXT_PUBLIC_API_PUBLIC_URL || 'https://api.definedbaseball.com').replace(/\/+$/, '');
@@ -382,6 +383,7 @@ curl -X POST ${API_BASE}/api/integrations/move/sessions \\
         </div>
       )}
       <VideoQualityCard />
+      <SecurityPolicyCard />
     </>
   );
 }
@@ -398,6 +400,8 @@ const SOURCES: { key: string; name: string; direction: string; brings: string }[
   { key: 'BLAST_MOTION', name: 'Blast Motion', direction: 'Files uploaded on reports', brings: 'Swing metrics (CSV) → Hitting report' },
   { key: 'HITTRAX', name: 'HitTrax', direction: 'Files uploaded on reports', brings: 'Batted balls, spray chart and point of impact (CSV) → Hitting report' },
   { key: 'FULL_SWING', name: 'Full Swing', direction: 'Files uploaded on reports', brings: 'Batted balls (CSV) → Hitting report' },
+  { key: 'BUNNY', name: 'Bunny Stream', direction: 'We send videos to Bunny', brings: 'Stores, encodes and plays every video clip in the app' },
+  { key: 'RESEND', name: 'Resend', direction: 'We send email through Resend', brings: 'App emails (invites, password resets, alerts, PDF reports) and the TrackMan email inbox' },
 ];
 
 type Tone = 'ok' | 'warn' | 'off';
@@ -443,6 +447,29 @@ function ConnectionsCard({ isAdmin }: { isAdmin: boolean }) {
         tone: m.liveKeys ? 'ok' : m.testKeys ? 'warn' : 'off',
         note: [`${keys} active key${keys === 1 ? '' : 's'}`, m.unmatched ? `${m.unmatched} unmatched session${m.unmatched === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · '),
         last: m.lastAt ? `${when(m.lastAt)}${m.lastMode === 'test' ? ' (test)' : ''}` : 'Nothing received yet',
+      };
+    }
+    if (key === 'BUNNY') {
+      const b = conn.bunny;
+      if (!b) return { label: 'Unknown', tone: 'off', note: '', last: '' };
+      if (!b.configured) return { label: 'Not connected', tone: 'off', note: 'Add the Bunny Stream keys in Render to connect', last: '' };
+      return {
+        label: b.failedThisWeek ? 'Some uploads failed' : 'Connected',
+        tone: b.failedThisWeek ? 'warn' : 'ok',
+        note: [`${b.videos.toLocaleString()} video${b.videos === 1 ? '' : 's'}`, b.failedThisWeek ? `${b.failedThisWeek} failed this week` : ''].filter(Boolean).join(' · '),
+        last: b.lastAt ? when(b.lastAt) : 'No videos yet',
+      };
+    }
+    if (key === 'RESEND') {
+      const r = conn.resend;
+      if (!r) return { label: 'Unknown', tone: 'off', note: '', last: '' };
+      if (!r.configured) return { label: 'Not connected', tone: 'off', note: 'Add the Resend API key in Render to send email', last: '' };
+      const failedLast = !!r.lastFailedAt && (!r.lastSentAt || new Date(r.lastFailedAt) > new Date(r.lastSentAt));
+      return {
+        label: failedLast ? 'Last email failed' : 'Connected',
+        tone: failedLast ? 'warn' : 'ok',
+        note: [`${r.sentSinceStart} sent since the last update`, failedLast && r.lastError ? r.lastError : ''].filter(Boolean).join(' · '),
+        last: r.lastSentAt ? when(r.lastSentAt) : 'None since the last update',
       };
     }
     const d = conn.devices.find((x) => x.source === key);
@@ -517,7 +544,7 @@ function ConnectionsCard({ isAdmin }: { isAdmin: boolean }) {
       </div>
       {error && <div className={`${styles.feedback} ${styles.feedbackErr}`} style={{ marginTop: 10 }}>{error}</div>}
       <div style={{ overflowX: 'auto', marginTop: 12 }}>
-        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+        <table className={styles.connTable} style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
           <thead>
             <tr style={{ textAlign: 'left', color: 'var(--text-muted)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
               <th style={th}>Connection</th>
@@ -550,27 +577,27 @@ function ConnectionsCard({ isAdmin }: { isAdmin: boolean }) {
                   </td>
                   {view === 'status' ? (
                     <>
-                      <td style={{ ...td, minWidth: 220 }}>{src.brings}</td>
-                      <td style={td}>
+                      <td data-label="Data" style={{ ...td, minWidth: 220 }}>{src.brings}</td>
+                      <td data-label="Status" style={td}>
                         <span style={TONE[st.tone]}>{st.label.toUpperCase()}</span>
                         {st.note && <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>{st.note}</div>}
                       </td>
-                      <td style={{ ...td, whiteSpace: 'nowrap' }}>{st.last || '—'}</td>
-                      <td style={{ ...td, textAlign: 'right' }}>
+                      <td data-label="Last data in" style={{ ...td, whiteSpace: 'nowrap' }}>{st.last || '—'}</td>
+                      <td data-empty={m ? undefined : ''} style={{ ...td, textAlign: 'right' }}>
                         {m && <button type="button" className={styles.btnSecondary} onClick={m.onClick} style={{ whiteSpace: 'nowrap' }}>{m.label} →</button>}
                       </td>
                     </>
                   ) : draft ? (
                     <>
-                      <td style={td}><input className={styles.input} aria-label={`${src.name} contact name`} value={c?.contactName ?? ''} maxLength={100} placeholder="Sales rep name" onChange={(e) => setField(src.key, 'contactName', e.target.value)} /></td>
-                      <td style={td}><input className={styles.input} type="email" aria-label={`${src.name} contact email`} value={c?.contactEmail ?? ''} maxLength={200} placeholder="rep@company.com" onChange={(e) => setField(src.key, 'contactEmail', e.target.value)} /></td>
-                      <td style={td}><input className={styles.input} type="tel" aria-label={`${src.name} contact phone`} value={c?.contactPhone ?? ''} maxLength={40} placeholder="(555) 123-4567" onChange={(e) => setField(src.key, 'contactPhone', e.target.value)} /></td>
+                      <td data-label="Source contact" style={td}><input className={styles.input} aria-label={`${src.name} contact name`} value={c?.contactName ?? ''} maxLength={100} placeholder="Sales rep name" onChange={(e) => setField(src.key, 'contactName', e.target.value)} /></td>
+                      <td data-label="Contact email" style={td}><input className={styles.input} type="email" aria-label={`${src.name} contact email`} value={c?.contactEmail ?? ''} maxLength={200} placeholder="rep@company.com" onChange={(e) => setField(src.key, 'contactEmail', e.target.value)} /></td>
+                      <td data-label="Contact phone" style={td}><input className={styles.input} type="tel" aria-label={`${src.name} contact phone`} value={c?.contactPhone ?? ''} maxLength={40} placeholder="(555) 123-4567" onChange={(e) => setField(src.key, 'contactPhone', e.target.value)} /></td>
                     </>
                   ) : (
                     <>
-                      <td style={td}>{c?.contactName || <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
-                      <td style={td}>{c?.contactEmail ? <a href={`mailto:${c.contactEmail}`} className={styles.vendorLink}>{c.contactEmail}</a> : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
-                      <td style={td}>{c?.contactPhone ? <a href={`tel:${c.contactPhone.replace(/[^\d+]/g, '')}`} className={styles.vendorLink}>{c.contactPhone}</a> : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
+                      <td data-label="Source contact" style={td}>{c?.contactName || <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
+                      <td data-label="Contact email" style={td}>{c?.contactEmail ? <a href={`mailto:${c.contactEmail}`} className={styles.vendorLink}>{c.contactEmail}</a> : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
+                      <td data-label="Contact phone" style={td}>{c?.contactPhone ? <a href={`tel:${c.contactPhone.replace(/[^\d+]/g, '')}`} className={styles.vendorLink}>{c.contactPhone}</a> : <span style={{ color: 'var(--text-muted)' }}>—</span>}</td>
                     </>
                   )}
                 </tr>

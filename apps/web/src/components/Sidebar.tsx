@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useAcademy } from '@/lib/academy';
-import { useTheme, NEXT_THEME, THEME_LABEL } from '@/lib/theme-context';
+import { getLeaderboardSettings } from '@/lib/api';
 import styles from './Sidebar.module.css';
 
 interface NavItem {
@@ -213,13 +213,14 @@ export function Sidebar() {
   const pathname = usePathname();
   const { user, isCoach, isParent, logout } = useAuth();
   const { academy, appLogoUrl } = useAcademy();
-  const { theme, toggle: toggleTheme } = useTheme();
-  /* The toggle cycles Light → Dark → Mixed; its icon + label preview the
-     mode you'd switch TO. */
-  const nextTheme = NEXT_THEME[theme];
-  const nextThemeLabel = `Switch to ${THEME_LABEL[nextTheme].toLowerCase()} mode`;
   /* "More" sheet (phone bottom-bar only) — see the data-nav note below. */
   const [moreOpen, setMoreOpen] = React.useState(false);
+  /* Settings -> Leaderboards can turn the page off for athletes. */
+  const [leaderboardOff, setLeaderboardOff] = React.useState(false);
+  React.useEffect(() => {
+    if (!user || isCoach || isParent) return;
+    getLeaderboardSettings().then((s) => setLeaderboardOff(!s.athletesCanView)).catch(() => {});
+  }, [user, isCoach, isParent]);
 
   if (!user && pathname !== '/login') return null;
   if (pathname === '/login') return null;
@@ -230,6 +231,7 @@ export function Sidebar() {
   function isVisible(item: NavItem): boolean {
     if (item.coachOnly && !isCoach) return false;
     if (item.playerOnly && isCoach) return false;
+    if (item.href === '/leaderboard' && !isCoach && leaderboardOff) return false;
     return true;
   }
   const visibleItems = isParent ? PARENT_NAV : NAV_ITEMS.filter(isVisible);
@@ -370,13 +372,6 @@ export function Sidebar() {
                       </Link>
                     </>
                   )}
-                  <button
-                    type="button"
-                    className={styles.moreRow}
-                    onClick={() => { toggleTheme(); setMoreOpen(false); }}
-                  >
-                    {THEME_LABEL[nextTheme]} mode
-                  </button>
                   <Link
                     href="/settings"
                     className={styles.moreRow}
@@ -426,38 +421,10 @@ export function Sidebar() {
         </div>
       )}
 
-      {/* ── Bottom stack: theme toggle / settings / sign-out ── */}
+      {/* ── Bottom stack: settings / sign-out ── */}
       {user && (
         <div className={styles.account}>
-          {/* Theme toggle — cycles Light → Dark → Mixed. The icon previews
-              what you'd switch TO: moon = Dark, half-disc = Mixed (dark
-              bubbles on the light background), sun = Light. */}
-          <button
-            type="button"
-            className={styles.themeBtn}
-            onClick={toggleTheme}
-            aria-label={nextThemeLabel}
-            title={nextThemeLabel}
-          >
-            {nextTheme === 'mixed' ? (
-              // Half-filled disc — dark bubbles on a light background
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="8.5" />
-                <path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" />
-              </svg>
-            ) : nextTheme === 'light' ? (
-              // Sun
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-              </svg>
-            ) : (
-              // Moon
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
-              </svg>
-            )}
-          </button>
+          {/* Light / Dark / Mixed lives in Settings → Account → Appearance. */}
           {/* No Edit Profile button here: athletes edit their profile in
               Settings → My Profile. */}
           <Link href="/settings" className={styles.settingsBtn} aria-label="Settings" title="Settings" />

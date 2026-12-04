@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { openCameraStream, describeStream, isTouchCaptureDevice } from '@/lib/camera-capture';
+import { syncCameraSettings } from '@/lib/camera-labels';
 import styles from './VideoRecorderModal.module.css';
 
 type Phase = 'starting' | 'live' | 'recording' | 'review' | 'novideo' | 'error';
@@ -132,7 +133,10 @@ export default function VideoRecorderModal({
 
   useEffect(() => {
     aliveRef.current = true;
-    void openCamera();
+    /* Use the academy's latest recording quality (Settings -> Cameras),
+       but don't hold the camera up for more than a moment waiting on it. */
+    void Promise.race([syncCameraSettings(), new Promise((r) => setTimeout(r, 1500))])
+      .then(() => { if (aliveRef.current) void openCamera(); });
     return () => {
       aliveRef.current = false;
       const r = recorderRef.current;

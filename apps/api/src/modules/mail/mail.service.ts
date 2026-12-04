@@ -58,6 +58,22 @@ export class MailService {
     return !!this.apiKey;
   }
 
+  /* Since this server started (Settings → Integrations → Connections). */
+  private lastSentAt: Date | null = null;
+  private lastFailedAt: Date | null = null;
+  private lastError: string | null = null;
+  private sentSinceStart = 0;
+
+  status() {
+    return {
+      configured: this.isConfigured(),
+      lastSentAt: this.lastSentAt,
+      lastFailedAt: this.lastFailedAt,
+      lastError: this.lastError,
+      sentSinceStart: this.sentSinceStart,
+    };
+  }
+
   /** Name/logo/contact every email is wrapped in. Logos must be absolute
    *  public URLs; the web app proxies /api to this server. Without an
    *  uploaded email logo, the bundled black logo in the web app's /public. */
@@ -154,12 +170,18 @@ export class MailService {
       if (!res.ok) {
         const body = await res.text().catch(() => '');
         this.logger.error(`Resend send failed (${res.status}) for "${opts.subject}": ${body.slice(0, 300)}`);
+        this.lastFailedAt = new Date();
+        this.lastError = `Resend answered ${res.status}`;
         return false;
       }
       this.logger.log(`Email sent: "${opts.subject}" → ${toLabel}`);
+      this.lastSentAt = new Date();
+      this.sentSinceStart += 1;
       return true;
     } catch (err) {
       this.logger.error(`Resend send threw for "${opts.subject}"`, err as Error);
+      this.lastFailedAt = new Date();
+      this.lastError = 'Could not reach Resend';
       return false;
     }
   }

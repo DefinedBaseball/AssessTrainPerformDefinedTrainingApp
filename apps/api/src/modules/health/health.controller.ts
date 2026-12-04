@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Logger, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Public } from '../auth/jwt.guard';
+import { AdminOnly, Public, Roles } from '../auth/jwt.guard';
 
 @Controller('health')
 export class HealthController {
@@ -37,12 +37,13 @@ export class HealthController {
     }
   }
 
-  /* ── Content-Security-Policy reports (report-only mode) ───────────────
-     The web app sends a Content-Security-Policy-Report-Only header: the
-     browser blocks nothing, but posts here whenever a page loads or sends
-     something the policy doesn't list. Each distinct (directive, source)
-     pair is logged once per server start, so the Render log shows what the
-     policy still needs before it is switched to enforcing. */
+  /* ── Content-Security-Policy reports ───────────────────────────────────
+     The web app's Content-Security-Policy makes the browser block anything
+     it doesn't list and post a report here. Each distinct (directive,
+     source) pair is logged once per server start and kept (with a count)
+     for Settings -> Integrations, so a legitimate source that needs adding
+     shows up without digging through the Render log. */
+  private readonly cspList = new Map<string, { directive: string; blocked: string; page: string; count: number; lastAt: string }>();
   private readonly cspLog = new Logger('CSP');
   private readonly cspSeen = new Set<string>();
 
@@ -58,9 +59,24 @@ export class HealthController {
       const blocked = String(r['blocked-uri'] ?? r.blockedURL ?? '?').slice(0, 200);
       const page = String(r['document-uri'] ?? r.documentURL ?? '').replace(/[?#].*$/, '').slice(0, 200);
       const key = `${directive} ${blocked}`;
+      const seen = this.cspList.get(key);
+      if (seen) {
+        seen.count++;
+        seen.lastAt = new Date().toISOString();
+      } else if (this.cspList.size < 200) {
+        this.cspList.set(key, { directive, blocked, page, count: 1, lastAt: new Date().toISOString() });
+      }
       if (this.cspSeen.has(key) || this.cspSeen.size >= 500) continue;
       this.cspSeen.add(key);
-      this.cspLog.warn(`would block ${directive}: ${blocked} (page ${page})`);
+      this.cspLog.warn(`blocked ${directive}: ${blocked} (page ${page})`);
     }
+  }
+
+  /** What the browser has blocked since the API last started (admins). */
+  @Get('csp-reports')
+  @Roles('COACH')
+  @AdminOnly()
+  cspReports() {
+    return [...this.cspList.values()].sort((a, b) => b.lastAt.localeCompare(a.lastAt));
   }
 }

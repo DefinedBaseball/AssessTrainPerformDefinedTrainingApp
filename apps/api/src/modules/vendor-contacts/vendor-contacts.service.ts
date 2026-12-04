@@ -13,6 +13,8 @@ export const VENDOR_SOURCES = [
   { key: 'BLAST_MOTION', label: 'Blast Motion' },
   { key: 'HITTRAX', label: 'HitTrax' },
   { key: 'FULL_SWING', label: 'Full Swing' },
+  { key: 'BUNNY', label: 'Bunny Stream' },
+  { key: 'RESEND', label: 'Resend' },
 ] as const;
 
 export interface VendorContact {

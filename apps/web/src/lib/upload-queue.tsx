@@ -31,6 +31,7 @@ import {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react';
 import * as api from '@/lib/api';
+import { confirmVideoQuality } from '@/lib/video-resolution';
 
 export type UploadJobStatus = 'queued' | 'uploading' | 'attaching' | 'done' | 'error';
 
@@ -163,8 +164,11 @@ export function UploadQueueProvider({ children }: { children: React.ReactNode })
   useEffect(() => {
     if (queuedCount > 0) void pump();
   }, [queuedCount, pump]);
-  const enqueue = useCallback((incoming: NewUploadJob[]) => {
+  const enqueue = useCallback(async (incoming: NewUploadJob[]) => {
     if (incoming.length === 0) return;
+    /* Warn before a clip below 720p goes up (lib/video-resolution.ts).
+       Cancel = nothing from this pick is uploaded. */
+    if (!(await confirmVideoQuality(incoming.map(j => j.file)))) return;
     setJobs(prev => [
       ...prev,
       ...incoming.map((j, i) => ({

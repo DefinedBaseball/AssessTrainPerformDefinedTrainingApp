@@ -26,6 +26,7 @@ export type EmailKey =
   | 'COACH_REVIEW'
   | 'PROFILE_REMINDER'
   | 'REPORT_PDF'
+  | 'EMAIL_CHANGED'
   | 'COACH_ALERT';
 
 /** The admin-editable part of an email. */
@@ -40,6 +41,8 @@ export interface EmailVars {
   name?: string | null;
   url: string;
   expiryDays?: number;
+  /** Extra fixed detail for the small print (EMAIL_CHANGED: the masked new address). */
+  detail?: string;
 }
 
 export interface AcademyContact {
@@ -219,6 +222,21 @@ export const EMAIL_DEFS: EmailDef[] = [
     },
     note: () => '',
   },
+  {
+    key: 'EMAIL_CHANGED',
+    label: 'Login email changed',
+    when: "An account's login email is changed -- sent to the OLD address, so the owner hears about it",
+    button: 'Open the App',
+    placeholders: ['name', 'academy'],
+    defaults: {
+      subject: 'Your {academy} login email was changed',
+      heading: 'Your login email was changed',
+      body:
+        'Hi {name},\n\nThe login email on your {academy} account was just changed. From now on, sign in with the new email.\n\n' +
+        "If you didn't make this change, contact {academy} right away -- you can reply to this email -- so we can secure your account.",
+    },
+    note: (v) => (v.detail ? `New login email: ${v.detail}` : ''),
+  },
 ];
 
 export function emailDef(key: string): EmailDef | undefined {
@@ -226,6 +244,14 @@ export function emailDef(key: string): EmailDef | undefined {
 }
 
 /* ── Rendering ──────────────────────────────────────────────────────── */
+
+/** "jordan@gmail.com" -> "j•••@gmail.com" (the change notice shows where
+ *  the login went without handing the full address to whoever reads it). */
+export function maskEmail(email: string): string {
+  const [user, domain] = email.split('@');
+  if (!domain) return '•••';
+  return `${user.slice(0, 1)}•••@${domain}`;
+}
 
 /** Swap in {academy} and {name}. With no name, the {name} is dropped and the
  *  punctuation around it tidied: "Welcome, {name}!" → "Welcome!",

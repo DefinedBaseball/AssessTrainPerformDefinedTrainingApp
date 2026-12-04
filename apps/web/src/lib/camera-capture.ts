@@ -14,7 +14,14 @@
 
    Either way, if the camera still opens below 720p, it is reopened asking
    for resolution first (1080p, <=60 fps) and the sharper stream is kept.
+
+   Settings → Cameras → Recording quality changes the ask for everyone:
+     high      the above (default)
+     standard  1080p up to 60 fps on every device (smaller desktop files)
+     saver     720p up to 30 fps (smallest files)
    ───────────────────────────────────────────────────────────────────────── */
+
+import { getRecordingQuality, type RecordingQuality } from './camera-labels';
 
 /** Phones and tablets (coarse pointer, or iPadOS reporting as a Mac). */
 export function isTouchCaptureDevice(): boolean {
@@ -43,11 +50,27 @@ async function open(video: MediaTrackConstraints, audio: boolean): Promise<Media
 /** Open one camera for recording (see the file note for what it asks for).
  *  With no `deviceId` it opens the default camera -- the back camera on a
  *  phone or tablet (you film the athlete, not yourself). */
-export async function openCameraStream(deviceId: string | null, audio: boolean): Promise<MediaStream> {
+export async function openCameraStream(
+  deviceId: string | null,
+  audio: boolean,
+  quality: RecordingQuality = getRecordingQuality(),
+): Promise<MediaStream> {
+  const which: MediaTrackConstraints = deviceId
+    ? { deviceId: { exact: deviceId } }
+    : isTouchCaptureDevice() ? { facingMode: { ideal: 'environment' } } : {};
+
+  if (quality === 'saver') {
+    const small: MediaTrackConstraints = { ...which, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } };
+    try {
+      return await open(small, audio);
+    } catch (err: any) {
+      if (err?.name !== 'OverconstrainedError') throw err;
+      return open({ ...which, width: { ideal: 1280 }, height: { ideal: 720 } }, audio);
+    }
+  }
+
   const base: MediaTrackConstraints = {
-    ...(deviceId
-      ? { deviceId: { exact: deviceId } }
-      : isTouchCaptureDevice() ? { facingMode: { ideal: 'environment' } } : {}),
+    ...which,
     width: { ideal: 1920 },
     height: { ideal: 1080 },
   };
@@ -55,7 +78,7 @@ export async function openCameraStream(deviceId: string | null, audio: boolean):
   const sharp: MediaTrackConstraints = { ...base, frameRate: { ideal: 60, max: 60 } };
 
   let stream: MediaStream;
-  if (isTouchCaptureDevice()) {
+  if (isTouchCaptureDevice() || quality === 'standard') {
     try {
       stream = await open(sharp, audio);
     } catch (err: any) {
@@ -81,7 +104,7 @@ export async function openCameraStream(deviceId: string | null, audio: boolean):
       if (shortSide(retry) >= firstSize) return retry;
       stop(retry);
     } catch { /* fall through and reopen the first request */ }
-    return open(isTouchCaptureDevice() ? base : { ...base, frameRate: { ideal: 240 } }, audio);
+    return open(isTouchCaptureDevice() || quality === 'standard' ? base : { ...base, frameRate: { ideal: 240 } }, audio);
   }
   return stream;
 }

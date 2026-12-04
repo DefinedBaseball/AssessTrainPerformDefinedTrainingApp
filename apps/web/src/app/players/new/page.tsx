@@ -107,6 +107,13 @@ export default function NewPlayerPage() {
     if (!isLoading && (!user || !isCoach)) router.replace('/');
   }, [isLoading, user, isCoach, router]);
 
+  /* Suggestions for the High School box (Settings -> Teams & Colleges). */
+  const [highSchoolList, setHighSchoolList] = useState<api.HighSchool[]>([]);
+  useEffect(() => {
+    if (!isCoach) return;
+    api.getHighSchools().then(setHighSchoolList).catch(() => {});
+  }, [isCoach]);
+
   const togglePosition = (pos: string) => {
     setPositions(prev =>
       prev.includes(pos) ? prev.filter(p => p !== pos) : [...prev, pos]
@@ -349,7 +356,10 @@ export default function NewPlayerPage() {
         <div className={styles.row4}>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>High School</label>
-            <input type="text" value={highSchool} onChange={e => setHighSchool(e.target.value)} placeholder="High school name" />
+            <input type="text" value={highSchool} onChange={e => setHighSchool(e.target.value)} placeholder="High school name" list="new-athlete-high-schools" autoComplete="off" />
+            <datalist id="new-athlete-high-schools">
+              {highSchoolList.map((h) => <option key={h.id} value={h.name} />)}
+            </datalist>
           </div>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>Club Team</label>

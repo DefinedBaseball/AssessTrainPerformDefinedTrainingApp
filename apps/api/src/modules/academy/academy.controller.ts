@@ -48,6 +48,28 @@ export class AcademyController {
     res.send(logo.data);
   }
 
+  /* Settings → Cameras: every signed-in coach / athlete reads them (the
+     recorders use the names + quality); editing coaches save them. */
+  @Get('cameras')
+  @ApiOperation({ summary: 'Camera names + recording quality (signed in)' })
+  getCameras() {
+    return this.academy.getCameras();
+  }
+
+  @Put('cameras/labels')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'Save camera names (coach)' })
+  saveCameraLabels(@Body() dto: unknown) {
+    return this.academy.saveCameraLabels(dto);
+  }
+
+  @Put('cameras/quality')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'Save the in-app recording quality (coach)' })
+  saveRecordingQuality(@Body() dto: { quality?: unknown }) {
+    return this.academy.saveRecordingQuality(dto?.quality);
+  }
+
   @Get()
   @Roles('COACH')
   @AdminOnly()
@@ -119,7 +141,12 @@ export class AcademyController {
   /** Example values for previews and test sends. */
   private sampleVars(key: EmailKey, name: string | null): EmailVars {
     const path = key === 'PASSWORD_RESET' || key.endsWith('_INVITE') ? '/reset-password?token=example' : '/login';
-    return { name, url: `${this.mail.webAppUrl}${key === 'REGISTRATION_INVITE' ? '/register' : path}`, expiryDays: 7 };
+    return {
+      name,
+      url: `${this.mail.webAppUrl}${key === 'REGISTRATION_INVITE' ? '/register' : path}`,
+      expiryDays: 7,
+      ...(key === 'EMAIL_CHANGED' ? { detail: 'j•••@example.com' } : {}),
+    };
   }
 
   @Post('emails/:key/preview')

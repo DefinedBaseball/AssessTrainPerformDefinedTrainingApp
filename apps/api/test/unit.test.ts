@@ -24,6 +24,9 @@ import { tmPitchValue, cleanDataSet } from '../src/modules/analytics/player-data
 import { aggregateForceDecks, aggregateDynamo, aggregateSmartSpeed, dynamoTestCode, dynamoTestLabel, smartSpeedTestCode, weighInLbs, localDay, ianaFromVald, dayAtOffset, matchProfile, cleanFilters, passesTags, AVG_SUFFIX } from '../src/modules/lifting/vald-mapping';
 import { decideRendition, withRendition, isPlay720, describeSource } from '../src/modules/videos/bunny-renditions';
 import { startOfToday } from '../src/modules/videos/day-start';
+import { takePresignSlot, resetPresignSlots } from '../src/modules/videos/presign-cap';
+import { seasonStart } from '../src/modules/leaderboards/leaderboards.service';
+import { ageGroupOn, buildPercentileRows } from '../src/modules/analytics/academy-percentiles';
 import { verifyWebhookSignature, senderVerdict, bareAddress, displayName, reportFileKind, addressedToInbox, slotFiles, addPdfToSlot } from '../src/modules/integrations/inbox/inbox-core';
 import { readTrackmanHeader, parseTrackmanDate, normName } from '../src/modules/uploads/parsers/trackman-pdf-header';
 import { parseDeviceDate, zoneOffsetMin } from '../src/modules/uploads/parsers/wall-clock';
@@ -1118,6 +1121,66 @@ async function inboxTests() {
   });
 }
 
+async function presignCapTests() {
+  const throws = (fn: () => void) => { try { fn(); return false; } catch { return true; } };
+  await test('presign cap: athletes get 12 upload links a day, then 429', () => {
+    resetPresignSlots();
+    const t0 = Date.UTC(2026, 11, 3, 15);
+    for (let i = 0; i < 12; i++) takePresignSlot('p1', 'PLAYER', t0 + i);
+    assert(throws(() => takePresignSlot('p1', 'PLAYER', t0 + 100)), '13th link refused');
+    assert(!throws(() => takePresignSlot('p2', 'PLAYER', t0 + 100)), 'another athlete unaffected');
+    assert(!throws(() => takePresignSlot('p1', 'PLAYER', t0 + 24 * 3600_000 + 1)), 'allowed again after 24h');
+  });
+  await test('presign cap: coaches get 150 an hour', () => {
+    resetPresignSlots();
+    const t0 = Date.UTC(2026, 11, 3, 15);
+    for (let i = 0; i < 150; i++) takePresignSlot('c1', 'COACH', t0 + i);
+    assert(throws(() => takePresignSlot('c1', 'COACH', t0 + 1000)), '151st refused');
+    assert(!throws(() => takePresignSlot('c1', 'COACH', t0 + 3600_000 + 1)), 'allowed an hour later');
+    resetPresignSlots();
+  });
+}
+
+async function academyPercentileTests() {
+  await test('ageGroupOn: birthday age, capped at 18 in HS, College Yr after grad', () => {
+    const at = new Date('2026-12-03T12:00:00Z');
+    assertEqual(ageGroupOn({ birthDate: '2012-03-01', gradYear: 2030 }, at), '14', '14-year-old');
+    assertEqual(ageGroupOn({ birthDate: '2007-01-01', gradYear: 2027 }, at), '18', 'old senior capped at 18');
+    assertEqual(ageGroupOn({ birthDate: null, gradYear: 2025 }, at), 'C2', '1.5 years out = College Yr 2');
+    assertEqual(ageGroupOn({ birthDate: null, gradYear: 2028 }, at), '16', 'grad year alone estimates age');
+    assertEqual(ageGroupOn({ birthDate: null, gradYear: null }, at), null, 'no age info');
+    assertEqual(ageGroupOn({ birthDate: null, gradYear: 9001 }, at), null, 'College sentinel is not a class');
+  });
+  await test('buildPercentileRows: one best per athlete; times put the fastest at P90', () => {
+    const at = new Date('2026-12-03T12:00:00Z');
+    const ath = new Map([
+      ['a', { birthDate: '2012-03-01', gradYear: null }],
+      ['b', { birthDate: '2012-05-01', gradYear: null }],
+      ['c', { birthDate: '2012-06-01', gradYear: null }],
+    ]);
+    const velo = buildPercentileRows([
+      { playerId: 'a', value: 70, at }, { playerId: 'a', value: 80, at },
+      { playerId: 'b', value: 60, at }, { playerId: 'c', value: 90, at },
+    ], ath, false);
+    assertEqual(velo.length, 1, 'one group');
+    assertEqual(velo[0].athletes, 3, 'athlete a counted once');
+    assertEqual(velo[0].pcts[2], 80, 'median of 60/80/90');
+    const sprint = buildPercentileRows([
+      { playerId: 'a', value: 7.5, at }, { playerId: 'b', value: 8.0, at }, { playerId: 'c', value: 7.0, at },
+    ], ath, true);
+    assert(sprint[0].pcts[4] < sprint[0].pcts[0], 'P90 is the fastest time');
+  });
+}
+
+async function leaderboardTests() {
+  await test('seasonStart: first Monday on or after Aug 13', () => {
+    assertEqual(seasonStart(new Date('2026-12-03T12:00:00Z')).toISOString().slice(0, 10), '2026-08-17', '2026-27 season');
+    assertEqual(seasonStart(new Date('2027-08-15T12:00:00Z')).toISOString().slice(0, 10), '2026-08-17', 'day before the 2027 start');
+    assertEqual(seasonStart(new Date('2027-08-16T00:00:00Z')).toISOString().slice(0, 10), '2027-08-16', '2027-28 starts Aug 16');
+    assertEqual(seasonStart(new Date('2029-09-01T00:00:00Z')).toISOString().slice(0, 10), '2029-08-13', '2029 starts Aug 13');
+  });
+}
+
 async function run() {
   console.log('Running API unit tests...\n');
 
@@ -1137,6 +1200,9 @@ async function run() {
   await studiesTests();
   await renditionTests();
   await valdTests();
+  await presignCapTests();
+  await leaderboardTests();
+  await academyPercentileTests();
 
   console.log('\n' + '='.repeat(60));
   for (const r of results) {

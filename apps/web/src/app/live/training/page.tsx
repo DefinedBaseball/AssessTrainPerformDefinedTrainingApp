@@ -39,7 +39,7 @@ import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
 import type { Player, LiveSession } from '@/lib/api';
-import { getCameraLabel } from '@/lib/camera-labels';
+import { getCameraLabel, syncCameraSettings } from '@/lib/camera-labels';
 import pageStyles from '../page.module.css';
 import styles from './page.module.css';
 /* Coach Dashboard theme: canvas, banner and bubble surfaces. */
@@ -255,6 +255,8 @@ export default function LiveTrainingPage() {
   useEffect(() => {
     const handler = () => setCameraLabelsVersion((v) => v + 1);
     window.addEventListener('camera-labels:changed', handler);
+    /* Names + recording quality are academy-wide: pull the latest. */
+    void syncCameraSettings();
     return () => window.removeEventListener('camera-labels:changed', handler);
   }, []);
 

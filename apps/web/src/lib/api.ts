@@ -1183,6 +1183,8 @@ export interface TrackmanPdfResult {
   totalRows: number;
   metricsCreated: number;
   pitchTypes: string[];
+  /** Session date printed on the report (pitches are dated by it). */
+  sessionDate?: string | null;
 }
 
 /**
@@ -1237,13 +1239,33 @@ export async function getUploadHistory(uploadedById?: string) {
 
 // ---- Leaderboards ----
 
-export async function getLeaderboard(gradYear: number, metricType: string, limit = 15) {
+/** `limit` left out = the board size from Settings -> Leaderboards. */
+export async function getLeaderboard(gradYear: number, metricType: string, limit?: number) {
   const params = new URLSearchParams({
     gradYear: String(gradYear),
     metricType,
-    limit: String(limit),
+    ...(limit ? { limit: String(limit) } : {}),
   });
   return request<LeaderboardEntry[]>(`/leaderboards?${params}`);
+}
+
+/** Settings -> Leaderboards (admins edit; everyone signed in can read). */
+export interface LeaderboardSettings {
+  metrics: string[];
+  size: number;
+  window: 'all' | 'season' | '12m';
+  activeOnly: boolean;
+  athleteTypes: string[];
+  hiddenPlayerIds: string[];
+  athletesCanView: boolean;
+}
+
+export async function getLeaderboardSettings() {
+  return request<LeaderboardSettings>('/leaderboards/settings');
+}
+
+export async function saveLeaderboardSettings(s: LeaderboardSettings) {
+  return request<LeaderboardSettings>('/leaderboards/settings', { method: 'PUT', body: JSON.stringify(s) });
 }
 
 export async function recomputeLeaderboard(gradYear?: number) {
@@ -1541,9 +1563,25 @@ export interface ConnectionsStatus {
   } | null;
   move: { liveKeys: number; testKeys: number; lastAt: string | null; lastMode: string | null; unmatched: number };
   devices: { source: string; lastAt: string | null; readings: number }[];
+  /** Video hosting: every clip is stored, encoded and played from Bunny. */
+  bunny?: { configured: boolean; videos: number; lastAt: string | null; failedThisWeek: number };
+  /** App email. Counts are since the API last restarted (each deploy). */
+  resend?: { configured: boolean; lastSentAt: string | null; lastFailedAt: string | null; lastError: string | null; sentSinceStart: number };
 }
 export async function getConnections() {
   return request<ConnectionsStatus>('/analytics/connections');
+}
+
+/** Data -> Academy Percentiles. `group` "8".."18" = age, "C1".."C4" = College Yr.
+ *  `pcts` = [P10, P25, P50, P75, P90]; for times P90 is the fastest. */
+export interface AcademyPercentiles {
+  window: 'all' | 'season' | '12m';
+  since: string | null;
+  athletes: number;
+  metrics: { key: string; lowerBetter: boolean; rows: { group: string; athletes: number; pcts: [number, number, number, number, number] }[] }[];
+}
+export async function getAcademyPercentiles(window: AcademyPercentiles['window'] = 'all') {
+  return request<AcademyPercentiles>(`/analytics/academy-percentiles?window=${window}`);
 }
 
 export async function getVendorContacts() {
@@ -1687,6 +1725,24 @@ export interface AcademyEmail {
 
 export async function getPublicAcademy() {
   return request<PublicAcademy>('/academy/public');
+}
+
+/** Settings → Cameras: academy-wide camera names + recording quality. */
+export interface CameraSettings {
+  labels: { byId: Record<string, string>; byLabel: Record<string, string> };
+  quality: 'high' | 'standard' | 'saver';
+}
+
+export async function getCameraSettings() {
+  return request<CameraSettings>('/academy/cameras');
+}
+
+export async function saveCameraLabels(labels: CameraSettings['labels']) {
+  return request<CameraSettings>('/academy/cameras/labels', { method: 'PUT', body: JSON.stringify(labels) });
+}
+
+export async function saveRecordingQuality(quality: CameraSettings['quality']) {
+  return request<CameraSettings>('/academy/cameras/quality', { method: 'PUT', body: JSON.stringify({ quality }) });
 }
 
 export async function getAcademySettings() {
@@ -2975,12 +3031,52 @@ export async function createClubTeam(data: ClubTeamInput): Promise<ClubTeam> {
   return request('/club-teams', { method: 'POST', body: JSON.stringify(data) });
 }
 
-export async function updateClubTeam(id: string, data: Partial<ClubTeamInput>): Promise<ClubTeam> {
+/** A rename is carried to every athlete on the team (athletesUpdated). */
+export async function updateClubTeam(id: string, data: Partial<ClubTeamInput>): Promise<ClubTeam & { athletesUpdated?: number }> {
   return request(`/club-teams/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 }
 
-export async function deleteClubTeam(id: string): Promise<void> {
+/** Deleting clears the team from every athlete on it. */
+export async function deleteClubTeam(id: string): Promise<{ ok: boolean; athletesCleared: number }> {
   return request(`/club-teams/${id}`, { method: 'DELETE' });
+}
+
+export async function getClubTeamUsage(id: string): Promise<{ athletes: number }> {
+  return request(`/club-teams/${id}/usage`);
+}
+
+// ──────────────────────────────────────────────────────────────
+// High Schools (same shape as Club Teams; athletes store the name)
+// ──────────────────────────────────────────────────────────────
+
+export type HighSchool = ClubTeam;
+export type HighSchoolInput = ClubTeamInput;
+
+export async function getHighSchools(): Promise<HighSchool[]> {
+  return request('/high-schools');
+}
+
+export async function createHighSchool(data: HighSchoolInput): Promise<HighSchool> {
+  return request('/high-schools', { method: 'POST', body: JSON.stringify(data) });
+}
+
+/** A rename is carried to every athlete at the school (athletesUpdated). */
+export async function updateHighSchool(id: string, data: Partial<HighSchoolInput>): Promise<HighSchool & { athletesUpdated?: number }> {
+  return request(`/high-schools/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
+}
+
+/** Deleting clears the school from every athlete who lists it. */
+export async function deleteHighSchool(id: string): Promise<{ ok: boolean; athletesCleared: number }> {
+  return request(`/high-schools/${id}`, { method: 'DELETE' });
+}
+
+export async function getHighSchoolUsage(id: string): Promise<{ athletes: number }> {
+  return request(`/high-schools/${id}/usage`);
+}
+
+/** Adds every school already typed on athlete profiles to the list. */
+export async function addHighSchoolsFromAthletes(): Promise<{ added: number }> {
+  return request('/high-schools/from-athletes', { method: 'POST' });
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -3012,12 +3108,37 @@ export async function createCollege(data: CollegeInput): Promise<College> {
   return request('/colleges', { method: 'POST', body: JSON.stringify(data) });
 }
 
-export async function updateCollege(id: string, data: Partial<CollegeInput>): Promise<College> {
+/** A rename is carried to every athlete committed to it (athletesUpdated). */
+export async function updateCollege(id: string, data: Partial<CollegeInput>): Promise<College & { athletesUpdated?: number }> {
   return request(`/colleges/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 }
 
-export async function deleteCollege(id: string): Promise<void> {
+/** Deleting clears the commitment from every athlete committed to it. */
+export async function deleteCollege(id: string): Promise<{ ok: boolean; athletesCleared: number }> {
   return request(`/colleges/${id}`, { method: 'DELETE' });
+}
+
+export async function getCollegeUsage(id: string): Promise<{ athletes: number }> {
+  return request(`/colleges/${id}/usage`);
+}
+
+// ---- Security policy reports (Settings → Integrations, admins) ----
+export interface CspReport { directive: string; blocked: string; page: string; count: number; lastAt: string }
+
+export async function getCspReports(): Promise<CspReport[]> {
+  return request('/health/csp-reports');
+}
+
+// ---- Export all data (Settings → Academy, admins) ----
+export interface ExportTable { key: string; label: string; count: number }
+export interface ExportPage { key: string; label: string; skip: number; rows: Record<string, unknown>[]; done: boolean }
+
+export async function getExportTables(): Promise<ExportTable[]> {
+  return request('/export/tables');
+}
+
+export async function getExportPage(key: string, skip: number, take = 2000): Promise<ExportPage> {
+  return request(`/export/tables/${encodeURIComponent(key)}?skip=${skip}&take=${take}`);
 }
 
 // ---- Live Sessions ----

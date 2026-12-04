@@ -18,6 +18,7 @@ import { tzOpt } from '@/lib/academy';
 import { CustomChartBody } from '@/components/CustomCharts';
 import { StudiesPane } from './studies/StudiesPane';
 import { ComparisonPane } from './studies/ComparisonPane';
+import { PercentilesPane } from './PercentilesPane';
 import { DataSetsPane } from './DataSetsPane';
 
 /* Chart Builder "Position": the profile tab a saved chart shows on. */
@@ -64,9 +65,9 @@ const ALWAYS_ON = [
 /* Studies first (coach-only, like the whole Data page), then Comparison
    (athletes head to head; the old device-data compare is its 2nd view),
    then the Chart Builder, Metric Builder and Saved Charts. */
-type TabKey = 'studies' | 'compare' | 'builder' | 'datasets' | 'metrics' | 'saved';
+type TabKey = 'studies' | 'compare' | 'builder' | 'datasets' | 'percentiles' | 'metrics' | 'saved';
 type CompareSubTab = 'athletes' | 'device';
-const TAB_LABEL: Record<TabKey, string> = { studies: 'Studies', compare: 'Comparison', builder: 'Chart Builder', datasets: 'Data Sets', metrics: 'Metric Builder', saved: 'Saved Charts' };
+const TAB_LABEL: Record<TabKey, string> = { studies: 'Studies', compare: 'Comparison', builder: 'Chart Builder', datasets: 'Data Sets', percentiles: 'Academy Percentiles', metrics: 'Metric Builder', saved: 'Saved Charts' };
 type MetricBuilderMode = 'basic' | 'advanced';
 
 export default function AnalyticsPage() {
@@ -134,6 +135,7 @@ export default function AnalyticsPage() {
       )}
       {tab === 'builder' && <BuilderPane userId={user.id} />}
       {tab === 'datasets' && <DataSetsPane />}
+      {tab === 'percentiles' && <PercentilesPane />}
       {tab === 'metrics' && <MetricBuilderPane />}
       {tab === 'saved' && <SavedPane />}
       </div>

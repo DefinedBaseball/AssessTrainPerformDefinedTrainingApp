@@ -387,3 +387,17 @@ export function ageNormInfo(value: number | null | undefined, metricType: string
   if (grade === null) return null;
   return { grade, top10: isTopTenPct(value, metricType, at), title: percentileLabel(value, metricType, at) };
 }
+
+/** The benchmark [P10..P90] row for one age group, for side-by-side
+ *  comparison on Data -> Academy Percentiles. `group` is "8".."18" for
+ *  ages or "C1".."C4" for College Yr 1-4. Read-only: nothing here changes
+ *  how profiles are graded. */
+export function benchmarkRow(metricType: string, group: string): [number, number, number, number, number] | null {
+  const s = METRIC_TABLES[metricType];
+  if (!s) return null;
+  const idx = group.startsWith('C')
+    ? 18 - s.firstAge + Number(group.slice(1))
+    : Number(group) - s.firstAge;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= s.table.length) return null;
+  return s.table[idx].map((v) => Math.round(v * s.scale * 100) / 100) as [number, number, number, number, number];
+}

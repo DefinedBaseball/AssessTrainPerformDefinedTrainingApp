@@ -342,6 +342,18 @@ model ClubTeam {
   updatedAt  DateTime @updatedAt
 }
 
+/// Settings -> Teams & Colleges -> High Schools. Athletes keep their school
+/// as its NAME (Player.highSchool), like club teams, so a rename or delete
+/// here is carried to them (HighSchoolsService).
+model HighSchool {
+  id         String   @id @default(uuid())
+  name       String   @unique
+  logoUrl    String?
+  websiteUrl String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+}
+
 model College {
   id         String   @id @default(uuid())
   name       String   @unique

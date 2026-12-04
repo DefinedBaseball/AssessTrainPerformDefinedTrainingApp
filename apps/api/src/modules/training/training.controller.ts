@@ -4,6 +4,7 @@ import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { TrainingService } from './training.service';
 import { S3Service } from '../videos/s3.service';
 import { BunnyService } from '../videos/bunny.service';
+import { takePresignSlot } from '../videos/presign-cap';
 import { Roles, assertPlayerOwnership, AuthenticatedRequest, ParentAllowed } from '../auth/jwt.guard';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -160,11 +161,12 @@ export class TrainingController {
   @Post('drills/:id/bunny-presign')
   @Roles('COACH')
   @ApiOperation({ summary: 'Create a Bunny video + signed TUS token for a drill video (COACH only)' })
-  async drillBunnyPresign(@Param('id') id: string) {
+  async drillBunnyPresign(@Request() req: AuthenticatedRequest, @Param('id') id: string) {
     /* 503 = use the buffered route instead (dev, or another storage driver). */
     if ((process.env.STORAGE_DRIVER || 'local') !== 'bunny' || !this.bunny.isConfigured()) {
       throw new ServiceUnavailableException('Direct upload unavailable -- use upload-video');
     }
+    takePresignSlot(req.user?.sub, req.user?.role);
     const drill = await this.trainingService.getDrill(id);
     const guid = await this.bunny.createVideoObject(`drill-${drill.id}-${Date.now()}`);
     return { guid, ...this.bunny.makeTusUpload(guid) };

@@ -13,6 +13,7 @@ import DrillVideoRecorder from './DrillVideoRecorder';
 import { InformationView } from './InformationView';
 import { DRILL_LIBRARY } from '@/lib/drill-taxonomy.generated';
 import { VideoPreviewFrame } from '@/components/VideoPreviewFrame';
+import { confirmVideoQuality } from '@/lib/video-resolution';
 
 /* Unified app-wide section identity palette:
      Hitting  → Blue, Pitching → Orange,
@@ -843,7 +844,8 @@ function DrillsView({ drills, setDrills, sport, setSport, cat, setCat, search, s
                                   e.target.value = '';
                                   /* Staged, not uploaded — the confirm step owns
                                      the commit. */
-                                  if (f) setPendingUpload({ drill: d, file: f });
+                                  /* Below 720p? Ask first (lib/video-resolution.ts). */
+                                  if (f) void confirmVideoQuality([f]).then((ok) => { if (ok) setPendingUpload({ drill: d, file: f }); });
                                 }}
                               />
                               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -962,7 +964,7 @@ function DrillModal({ sport, onClose, onSaved }: { sport: string; onClose: () =>
           <div className={styles.field}>
             <label className={styles.fieldLabel}>Drill Video</label>
             <label className={styles.fileUpload}>
-              <input type="file" accept="video/*" onChange={e => setVideoFile(e.target.files?.[0] || null)} style={{ display: 'none' }} />
+              <input type="file" accept="video/*" onChange={e => { const f = e.target.files?.[0] || null; e.target.value = ''; if (!f) { setVideoFile(null); return; } void confirmVideoQuality([f]).then((ok) => { if (ok) setVideoFile(f); }); }} style={{ display: 'none' }} />
               <span className={styles.fileUploadBtn}>{videoFile ? videoFile.name : 'Choose Video File...'}</span>
             </label>
             {videoFile && <span className={styles.fileUploadMeta}>{(videoFile.size / (1024 * 1024)).toFixed(1)} MB</span>}
@@ -1183,7 +1185,7 @@ function EditDrillModal({ drill, onClose, onSaved }: { drill: Drill; onClose: ()
             )}
             <div className={styles.videoSourceRow}>
               <label className={styles.fileUpload}>
-                <input type="file" accept="video/*" onChange={e => setVideoFile(e.target.files?.[0] || null)} style={{ display: 'none' }} />
+                <input type="file" accept="video/*" onChange={e => { const f = e.target.files?.[0] || null; e.target.value = ''; if (!f) { setVideoFile(null); return; } void confirmVideoQuality([f]).then((ok) => { if (ok) setVideoFile(f); }); }} style={{ display: 'none' }} />
                 <span className={styles.fileUploadBtn}>{videoFile ? videoFile.name : 'Choose New Video File...'}</span>
               </label>
               <button type="button" className={styles.fileUploadBtn} onClick={() => setRecording(true)}>

@@ -425,6 +425,7 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
   // Club Teams + Colleges sourced from the coach Settings page.
   const [clubTeams, setClubTeams] = useState<api.ClubTeam[]>([]);
   const [colleges, setColleges] = useState<api.College[]>([]);
+  const [highSchools, setHighSchools] = useState<api.HighSchool[]>([]);
   const [clubSaving, setClubSaving] = useState(false);
   const [collegeSaving, setCollegeSaving] = useState(false);
   const [clubDraft, setClubDraft] = useState<{ name: string; logoUrl: string; websiteUrl: string } | null>(null);
@@ -433,9 +434,12 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
   useEffect(() => {
     (async () => {
       try {
-        const [ct, co] = await Promise.all([api.getClubTeams(), api.getColleges()]);
+        const [ct, co, hs] = await Promise.all([
+          api.getClubTeams(), api.getColleges(), api.getHighSchools().catch(() => [] as api.HighSchool[]),
+        ]);
         setClubTeams(ct);
         setColleges(co);
+        setHighSchools(hs);
       } catch {
         /* list is non-critical — form still works with the current text value */
       }
@@ -640,7 +644,11 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
         <div className={rs.summaryGrid}>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>High School</label>
-            <input type="text" className={rs.summaryInput} value={data.highSchool} onChange={e => update({ highSchool: e.target.value })} placeholder="High school name" />
+            {/* Suggests from Settings -> Teams & Colleges -> High Schools; any text still works. */}
+            <input type="text" className={rs.summaryInput} value={data.highSchool} onChange={e => update({ highSchool: e.target.value })} placeholder="High school name" list="report-high-schools" autoComplete="off" />
+            <datalist id="report-high-schools">
+              {highSchools.map((h) => <option key={h.id} value={h.name} />)}
+            </datalist>
           </div>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>Club Team</label>

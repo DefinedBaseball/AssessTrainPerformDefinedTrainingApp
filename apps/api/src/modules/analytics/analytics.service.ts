@@ -3,6 +3,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import type { JwtPayload } from '../auth/jwt.util';
 import { LiftingService } from '../lifting/lifting.service';
 import { BODYWEIGHT_TEST } from '../lifting/lifting-catalog';
+import { PERCENTILE_METRICS, PercentileAthlete, buildPercentileRows } from './academy-percentiles';
+import { seasonStart } from '../leaderboards/leaderboards.service';
 import {
   BATTED_BALL_SKIP, BATTED_BALL_SOURCES, TM_FIELDS, aggregateDaily, cleanDataSet, metricLabel, pitchTypeLabel, tmPitchValue,
   type DataSetColumn, type DataSetRow,
@@ -89,6 +91,44 @@ type Series = { source: string; metricType: string; label: string; points: { dat
 @Injectable()
 export class AnalyticsService {
   constructor(private prisma: PrismaService, private lifting: LiftingService) {}
+
+  /** Data -> Academy Percentiles (coaches): the academy's own P10-P90 per
+   *  age group, from report results (the values profiles show). Reference
+   *  only -- profile colours keep grading against the benchmark tables. */
+  async academyPercentiles(windowRaw?: string) {
+    const window = windowRaw === 'season' || windowRaw === '12m' ? windowRaw : 'all';
+    let since: Date | null = null;
+    if (window === 'season') since = seasonStart();
+    if (window === '12m') { since = new Date(); since.setUTCFullYear(since.getUTCFullYear() - 1); }
+    const players = await this.prisma.player.findMany({ select: { id: true, birthDate: true, gradYear: true } });
+    const athletes = new Map<string, PercentileAthlete>(players.map((p) => [p.id, { birthDate: p.birthDate, gradYear: p.gradYear }]));
+    const results = await this.prisma.metric.findMany({
+      where: {
+        metricType: { in: PERCENTILE_METRICS.map((m) => m.key) },
+        source: { startsWith: 'REPORT_' },
+        value: { gt: 0 },
+        ...(since ? { recordedAt: { gte: since } } : {}),
+      },
+      select: { playerId: true, metricType: true, value: true, recordedAt: true },
+    });
+    const byMetric = new Map<string, { playerId: string; value: number; at: Date }[]>();
+    for (const r of results) {
+      const list = byMetric.get(r.metricType) ?? [];
+      list.push({ playerId: r.playerId, value: r.value, at: r.recordedAt });
+      byMetric.set(r.metricType, list);
+    }
+    const counted = new Set(results.map((r) => r.playerId));
+    return {
+      window,
+      since: since ? since.toISOString() : null,
+      athletes: counted.size,
+      metrics: PERCENTILE_METRICS.map((m) => ({
+        key: m.key,
+        lowerBetter: m.lowerBetter,
+        rows: buildPercentileRows(byMetric.get(m.key) ?? [], athletes, m.lowerBetter),
+      })),
+    };
+  }
 
   /** Points of a Lifting / Body Weight source for some athletes (null = not one of those sources). */
   private async extraPoints(playerIds: string[], s: { source: string; metricType: string }, dateFilter: { gte?: Date; lte?: Date } | null): Promise<{ playerId: string; date: Date; value: number }[] | null> {
@@ -216,13 +256,20 @@ export class AnalyticsService {
    * files are uploaded on reports (TrackMan, Blast Motion, HitTrax, Full
    * Swing). Status only -- no keys, payloads or athlete data.
    */
-  async connections(vald: { configured: boolean; settings: any; last: any; job: any } | null) {
+  async connections(
+    vald: { configured: boolean; settings: any; last: any; job: any } | null,
+    services: { bunnyConfigured: boolean; mail: { configured: boolean; lastSentAt: Date | null; lastFailedAt: Date | null; lastError: string | null; sentSinceStart: number } },
+  ) {
     const devices = ['TRACKMAN', 'BLAST_MOTION', 'HITTRAX', 'FULL_SWING'];
-    const [metricLast, keys, lastMove, moveUnmatched] = await Promise.all([
+    const weekAgo = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+    const [metricLast, keys, lastMove, moveUnmatched, lastVideo, videoCount, failedWeek] = await Promise.all([
       this.prisma.metric.groupBy({ by: ['source'], where: { source: { in: [...devices, 'HITTRAX_POI'] } }, _max: { createdAt: true }, _count: { _all: true } }),
       this.prisma.integrationKey.findMany({ where: { provider: 'move', revokedAt: null }, select: { mode: true } }),
       this.prisma.integrationDelivery.findFirst({ where: { provider: 'move' }, orderBy: { createdAt: 'desc' }, select: { createdAt: true, mode: true } }),
       this.prisma.integrationDelivery.count({ where: { provider: 'move', status: 'unmatched' } }),
+      this.prisma.video.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+      this.prisma.video.count(),
+      this.prisma.video.count({ where: { status: 'FAILED', createdAt: { gte: weekAgo } } }),
     ]);
     const byDevice = new Map(metricLast.map((m) => [m.source, { last: m._max.createdAt, readings: m._count._all }]));
     const poi = byDevice.get('HITTRAX_POI');
@@ -252,6 +299,9 @@ export class AnalyticsService {
         unmatched: moveUnmatched,
       },
       devices: devices.map((d) => ({ source: d, lastAt: byDevice.get(d)?.last ?? null, readings: byDevice.get(d)?.readings ?? 0 })),
+      /* Services the app runs on (not data sources): video hosting + email. */
+      bunny: { configured: services.bunnyConfigured, videos: videoCount, lastAt: lastVideo?.createdAt ?? null, failedThisWeek: failedWeek },
+      resend: services.mail,
     };
   }
 

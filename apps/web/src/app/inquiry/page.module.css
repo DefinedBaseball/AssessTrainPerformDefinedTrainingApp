@@ -67,3 +67,10 @@
   line-height: 1.6;
   color: var(--text-secondary);
 }
+
+/* iPhone focus-zoom (see the note at the end of ../register/page.module.css). */
+@media (max-width: 768px) {
+  .textarea {
+    font-size: 12pt;
+  }
+}

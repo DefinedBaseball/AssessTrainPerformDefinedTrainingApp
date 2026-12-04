@@ -38,6 +38,20 @@ export type PublicAcademy = Omit<AcademySettings, 'replyTo'>;
 
 const SETTINGS_KEY = 'academy';
 const EMAILS_KEY = 'emailTemplates';
+const CAMERAS_KEY = 'cameraSettings';
+
+/** Settings → Cameras, shared by every coach and device:
+ *  - labels: friendly camera names. `byId` is keyed by the browser's
+ *    deviceId (exact, but different in each browser), `byLabel` by the
+ *    camera's own hardware name ("Logitech BRIO (046d:085e)") so the name
+ *    follows the camera to another computer or browser.
+ *  - quality: what the in-app recorders ask the camera for. */
+export type RecordingQuality = 'high' | 'standard' | 'saver';
+export const RECORDING_QUALITIES: RecordingQuality[] = ['high', 'standard', 'saver'];
+export interface CameraSettings {
+  labels: { byId: Record<string, string>; byLabel: Record<string, string> };
+  quality: RecordingQuality;
+}
 const logoKey = (k: LogoKind) => `academyLogo:${k}`;
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -68,6 +82,19 @@ function parseJson(value: string | undefined | null): Record<string, any> {
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
+
+/** Camera name map: string -> string, trimmed, at most 200 cameras, names
+ *  up to 60 characters (keys up to 200). Anything else is dropped. */
+function cleanLabelMap(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const [k, raw] of Object.entries(v as Record<string, unknown>).slice(0, 200)) {
+    if (typeof raw !== 'string' || !k || k.length > 200) continue;
+    const name = raw.trim().slice(0, 60);
+    if (name) out[k] = name;
+  }
+  return out;
+}
 
 export function isValidTimeZone(tz: string): boolean {
   try {
@@ -321,6 +348,35 @@ export class AcademyService {
     else next[def.key] = content;
     await this.writeOverrides(next);
     return this.emailContent(def.key);
+  }
+
+  /* ── Cameras (Settings → Cameras) ─────────────────────────────────── */
+
+  async getCameras(): Promise<CameraSettings> {
+    const row = await this.prisma.appSetting.findUnique({ where: { key: CAMERAS_KEY } });
+    const saved = parseJson(row?.value);
+    const map = (v: unknown) => cleanLabelMap(v);
+    return {
+      labels: { byId: map(saved.labels?.byId), byLabel: map(saved.labels?.byLabel) },
+      quality: RECORDING_QUALITIES.includes(saved.quality) ? saved.quality : 'high',
+    };
+  }
+
+  private async writeCameras(next: CameraSettings): Promise<CameraSettings> {
+    const value = JSON.stringify(next);
+    await this.prisma.appSetting.upsert({ where: { key: CAMERAS_KEY }, create: { key: CAMERAS_KEY, value }, update: { value } });
+    return next;
+  }
+
+  async saveCameraLabels(input: unknown): Promise<CameraSettings> {
+    const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    const cur = await this.getCameras();
+    return this.writeCameras({ ...cur, labels: { byId: cleanLabelMap(i.byId), byLabel: cleanLabelMap(i.byLabel) } });
+  }
+
+  async saveRecordingQuality(quality: unknown): Promise<CameraSettings> {
+    if (!RECORDING_QUALITIES.includes(quality as RecordingQuality)) throw new BadRequestException('Unknown recording quality');
+    return this.writeCameras({ ...(await this.getCameras()), quality: quality as RecordingQuality });
   }
 
   async resetEmail(key: string): Promise<EmailContent> {

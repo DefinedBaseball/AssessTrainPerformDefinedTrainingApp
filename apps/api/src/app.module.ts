@@ -20,6 +20,7 @@ import { EducationModule } from './modules/education/education.module';
 import { PostsModule } from './modules/posts/posts.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { ClubTeamsModule } from './modules/club-teams/club-teams.module';
+import { HighSchoolsModule } from './modules/high-schools/high-schools.module';
 import { CollegesModule } from './modules/colleges/colleges.module';
 import { MessagesModule } from './modules/messages/messages.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
@@ -31,6 +32,7 @@ import { DrillOptionsModule } from './modules/drill-options/drill-options.module
 import { AcademyModule } from './modules/academy/academy.module';
 import { CoachTasksModule } from './modules/coach-tasks/coach-tasks.module';
 import { JournalModule } from './modules/journal/journal.module';
+import { ExportModule } from './modules/export/export.module';
 import { IntegrationsModule } from './modules/integrations/integrations.module';
 import { HitTraxModule } from './modules/hittrax/hittrax.module';
 import { LiftingModule } from './modules/lifting/lifting.module';
@@ -79,6 +81,7 @@ import { StudiesModule } from './modules/studies/studies.module';
     PostsModule,
     AnalyticsModule,
     ClubTeamsModule,
+    HighSchoolsModule,
     CollegesModule,
     MessagesModule,
     NotificationsModule,
@@ -88,6 +91,7 @@ import { StudiesModule } from './modules/studies/studies.module';
     DrillOptionsModule,
     CoachTasksModule,
     JournalModule,
+    ExportModule,
     IntegrationsModule,
     HitTraxModule,
     LiftingModule,

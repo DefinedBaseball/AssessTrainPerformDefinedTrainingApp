@@ -269,3 +269,18 @@
   line-height: 1.45;
   color: var(--text-secondary);
 }
+
+/* iPhone focus-zoom: Safari zooms into any field whose text is under 16px
+   and never zooms back out. The app-wide IosInputZoomFix can't help when
+   /inquiry is embedded on the academy's website (an iframe follows the host
+   page's viewport), so phones get 16px text in the fields themselves.
+   12pt === 16px, and pt passes through pxtorem untouched (px would be
+   rescaled down by the fluid root). Shared by /register and /inquiry. */
+@media (max-width: 768px) {
+  .card input,
+  .card select,
+  .card textarea,
+  .heightRow input {
+    font-size: 12pt;
+  }
+}

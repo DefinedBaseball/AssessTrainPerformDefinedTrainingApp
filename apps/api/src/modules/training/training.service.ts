@@ -164,11 +164,38 @@ export class TrainingService {
     if (!(await this.hasScheduledOn(playerId, date))) {
       throw new BadRequestException('Nothing is scheduled for that day');
     }
-    return this.prisma.drillCheckIn.upsert({
+    const saved = await this.prisma.drillCheckIn.upsert({
       where: { playerId_date: { playerId, date } },
       create: { playerId, date, focus: text, ...scores },
       update: { focus: text, ...scores },
     });
+    void this.alertLowRatings(playerId, date, scores);
+    return saved;
+  }
+
+  /** A rating of 1 or 2 (out of 5) tells the coaches before the session
+   *  (Settings → Notifications → Check-In Alerts). Once per athlete per day. */
+  private async alertLowRatings(
+    playerId: string, date: string,
+    s: { feelRating: number | null; sleepRating: number | null; eatRating: number | null },
+  ) {
+    try {
+      const low = [
+        s.feelRating != null && s.feelRating <= 2 ? `feeling ${s.feelRating}/5` : '',
+        s.sleepRating != null && s.sleepRating <= 2 ? `sleep ${s.sleepRating}/5` : '',
+        s.eatRating != null && s.eatRating <= 2 ? `eating ${s.eatRating}/5` : '',
+      ].filter(Boolean);
+      if (!low.length) return;
+      const p = await this.prisma.player.findUnique({ where: { id: playerId }, select: { firstName: true, lastName: true } });
+      if (!p) return;
+      await this.notifications.notifyAllCoachesOnce({
+        type: 'CHECK_IN_ALERT',
+        title: `${p.firstName} ${p.lastName} checked in low`,
+        body: `${low.join(' · ')} -- check in with them before the session.`,
+        linkUrl: `/athletes/${playerId}`,
+        entityId: `checkin-low:${playerId}:${date}`,
+      }, 24 * 3600_000);
+    } catch { /* an alert never blocks a check-in */ }
   }
 
   /** Close out the session with the two reflection answers. */

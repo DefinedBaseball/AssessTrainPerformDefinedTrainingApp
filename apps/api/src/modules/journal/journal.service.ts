@@ -1,5 +1,6 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 /* ─────────────────────────────────────────────────────────────────────────
    Athlete Journal.
@@ -53,7 +54,7 @@ function parseAnswers(raw: string | null | undefined): JournalAnswer[] {
 
 @Injectable()
 export class JournalService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private notifications: NotificationsService) {}
 
   // ── Questions ────────────────────────────────────────────────────────
 
@@ -129,7 +130,26 @@ export class JournalService {
     const row = await this.prisma.journalEntry.create({
       data: { playerId, area, date, answers: JSON.stringify(answers), thoughts },
     });
+    void this.alertCoaches(playerId, area, row.id);
     return this.present(row);
+  }
+
+  /** Settings → Notifications → "Athlete Journal Entries". One bell entry per
+   *  athlete per area while the last one is unread. Never throws. */
+  private async alertCoaches(playerId: string, area: JournalArea, entryId: string) {
+    try {
+      const p = await this.prisma.player.findUnique({ where: { id: playerId }, select: { firstName: true, lastName: true } });
+      if (!p) return;
+      const label = area.charAt(0).toUpperCase() + area.slice(1);
+      await this.notifications.notifyAllCoachesOnce({
+        type: 'JOURNAL_ENTRY',
+        title: `${p.firstName} ${p.lastName} wrote a ${label} journal entry`,
+        body: `Read it under Personal Notes on their ${label} report.`,
+        linkUrl: `/athletes/${playerId}?tab=${area}`,
+        entityId: `journal:${playerId}:${area}`,
+      }, 24 * 3600_000);
+      void entryId;
+    } catch { /* never blocks the save */ }
   }
 
   async updateEntry(playerId: string, id: string, dto: any) {

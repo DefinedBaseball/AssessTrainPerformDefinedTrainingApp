@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 
 /**
@@ -28,15 +28,143 @@ const LEADERBOARD_METRICS = [
  */
 const LOWER_IS_BETTER = new Set(['pop_time', 'sprint_60', 'sprint_10']);
 
+/* ── Settings -> Leaderboards (admins) ──────────────────────────────────
+   Stored as JSON in AppSetting. The defaults are exactly how the boards
+   worked before the settings existed, so an academy that never opens the
+   tab sees no change. Saving rebuilds every board. */
+const SETTINGS_KEY = 'leaderboardSettings';
+export const BOARD_SIZES = [10, 15, 25] as const;
+export type BoardWindow = 'all' | 'season' | '12m';
+
+export interface LeaderboardSettings {
+  /** Boards shown, in LEADERBOARD_METRICS order. */
+  metrics: string[];
+  /** Places on each board. */
+  size: number;
+  /** Which results count: all time, this season (first Monday on or after
+   *  Aug 13), or the last 12 months. */
+  window: BoardWindow;
+  /** Leave paused / unapproved accounts off the boards. */
+  activeOnly: boolean;
+  /** [] = everyone; otherwise only athletes with at least one of these. */
+  athleteTypes: string[];
+  /** Never ranked (e.g. a family asked to be left off). */
+  hiddenPlayerIds: string[];
+  /** Athletes can open the Leaderboards page. Coaches always can. */
+  athletesCanView: boolean;
+}
+
+export const DEFAULT_LEADERBOARD_SETTINGS: LeaderboardSettings = {
+  metrics: [...LEADERBOARD_METRICS],
+  size: 15,
+  window: 'all',
+  activeOnly: false,
+  athleteTypes: [],
+  hiddenPlayerIds: [],
+  athletesCanView: true,
+};
+
+export const LEADERBOARD_METRIC_KEYS: readonly string[] = LEADERBOARD_METRICS;
+
+function cleanSettings(input: unknown): LeaderboardSettings {
+  const d = DEFAULT_LEADERBOARD_SETTINGS;
+  const o = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const strList = (v: unknown, max: number) =>
+    Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && x.length <= 80))].slice(0, max) : null;
+  const metrics = strList(o.metrics, 50);
+  const size = Number(o.size);
+  return {
+    metrics: metrics ? LEADERBOARD_METRICS.filter((m) => metrics.includes(m)) : d.metrics,
+    size: (BOARD_SIZES as readonly number[]).includes(size) ? size : d.size,
+    window: o.window === 'season' || o.window === '12m' ? o.window : 'all',
+    activeOnly: typeof o.activeOnly === 'boolean' ? o.activeOnly : d.activeOnly,
+    athleteTypes: strList(o.athleteTypes, 30) ?? d.athleteTypes,
+    hiddenPlayerIds: strList(o.hiddenPlayerIds, 2000) ?? d.hiddenPlayerIds,
+    athletesCanView: typeof o.athletesCanView === 'boolean' ? o.athletesCanView : d.athletesCanView,
+  };
+}
+
+/** Start of the season `at` falls in: the first Monday on or after Aug 13
+ *  (same rule as Season Stats on the web). */
+export function seasonStart(at = new Date()): Date {
+  const startFor = (y: number) => {
+    const d = new Date(Date.UTC(y, 7, 13));
+    while (d.getUTCDay() !== 1) d.setUTCDate(d.getUTCDate() + 1);
+    return d;
+  };
+  const y = at.getUTCFullYear();
+  const s = startFor(y);
+  return at >= s ? s : startFor(y - 1);
+}
+
+function windowStart(window: BoardWindow, at = new Date()): Date | null {
+  if (window === 'season') return seasonStart(at);
+  if (window === '12m') {
+    const d = new Date(at);
+    d.setUTCFullYear(d.getUTCFullYear() - 1);
+    return d;
+  }
+  return null;
+}
+
 @Injectable()
 export class LeaderboardsService {
   constructor(private prisma: PrismaService) {}
 
-  async getLeaderboard(gradYear: number, metricType: string, limit = 15) {
+  async getSettings(): Promise<LeaderboardSettings> {
+    const row = await this.prisma.appSetting.findUnique({ where: { key: SETTINGS_KEY } });
+    if (!row) return { ...DEFAULT_LEADERBOARD_SETTINGS, metrics: [...DEFAULT_LEADERBOARD_SETTINGS.metrics] };
+    try {
+      return cleanSettings(JSON.parse(row.value));
+    } catch {
+      return { ...DEFAULT_LEADERBOARD_SETTINGS };
+    }
+  }
+
+  async saveSettings(input: unknown): Promise<LeaderboardSettings> {
+    const s = cleanSettings(input);
+    const value = JSON.stringify(s);
+    await this.prisma.appSetting.upsert({ where: { key: SETTINGS_KEY }, create: { key: SETTINGS_KEY, value }, update: { value } });
+    await this.recompute();
+    return s;
+  }
+
+  /** What a signed-in athlete may see: everything for coaches; athletes only
+   *  when Settings allows it. */
+  private async assertCanView(role: string | undefined) {
+    if (role === 'COACH') return;
+    if (!(await this.getSettings()).athletesCanView) {
+      throw new ForbiddenException('Leaderboards are turned off for athletes.');
+    }
+  }
+
+  /* With a season / 12-month window, results age out as days pass even when
+     nothing new is saved, so the boards are rebuilt at most once a day when
+     read. (All-time boards only change when results do, and every save
+     already rebuilds them.) */
+  private lastWindowRebuild = '';
+  private windowRebuild: Promise<unknown> | null = null;
+  private async freshen(s: LeaderboardSettings) {
+    if (s.window === 'all') return;
+    const day = new Date().toISOString().slice(0, 10);
+    if (this.lastWindowRebuild === day) return;
+    if (!this.windowRebuild) {
+      this.windowRebuild = this.recompute()
+        .then(() => { this.lastWindowRebuild = day; })
+        .finally(() => { this.windowRebuild = null; });
+    }
+    await this.windowRebuild;
+  }
+
+  async getLeaderboard(gradYear: number, metricType: string, limit?: number, role?: string) {
+    await this.assertCanView(role);
+    const s = await this.getSettings();
+    if (!s.metrics.includes(metricType)) return [];
+    await this.freshen(s);
     const entries = await this.prisma.leaderboardEntry.findMany({
       where: { gradYear, metricType },
       orderBy: { rank: 'asc' },
-      take: limit,
+      take: Math.min(limit && limit > 0 ? limit : s.size, s.size),
       include: {
         player: {
           select: {
@@ -57,7 +185,8 @@ export class LeaderboardsService {
    *  the year numbers (no player PII), so the leaderboard filter dropdown can
    *  be built by PLAYERS too (the player-list endpoint is coach-only, which
    *  otherwise left a player's leaderboard with no grad years and blank). */
-  async getGradYears(): Promise<number[]> {
+  async getGradYears(role?: string): Promise<number[]> {
+    await this.assertCanView(role);
     const rows = await this.prisma.player.findMany({
       where: { gradYear: { not: null } },
       select: { gradYear: true },
@@ -87,12 +216,13 @@ export class LeaderboardsService {
           .findMany({ select: { gradYear: true }, distinct: ['gradYear'] })
           .then(rows => rows.map(r => r.gradYear).filter((y): y is number => y !== null));
 
+    const settings = await this.getSettings();
     for (const year of gradYears) {
-      await this.rebuildBoard(year);
+      await this.rebuildBoard(year, settings);
     }
     /* "All Ages" (sentinel gradYear = 0) ranks every player across all
        classes, matching the leaderboard page's "All Ages" filter option. */
-    await this.rebuildBoard(0);
+    await this.rebuildBoard(0, settings);
 
     return { status: 'ok', gradYears };
   }
@@ -101,8 +231,17 @@ export class LeaderboardsService {
    * Rebuild every metric board for a single class in two round trips.
    * `year === 0` is the All Ages sentinel — no class filter, every player.
    */
-  private async rebuildBoard(year: number) {
+  private async rebuildBoard(year: number, settings?: LeaderboardSettings) {
     const allAges = year === 0;
+    const s = settings ?? (await this.getSettings());
+    const since = windowStart(s.window);
+    /* Who can be ranked (Settings -> Leaderboards). */
+    const playerWhere: Record<string, unknown> = {
+      ...(allAges ? {} : { gradYear: year }),
+      ...(s.hiddenPlayerIds.length ? { id: { notIn: s.hiddenPlayerIds } } : {}),
+      ...(s.activeOnly ? { user: { is: { status: 'ACTIVE' } } } : {}),
+      ...(s.athleteTypes.length ? { OR: s.athleteTypes.map((t) => ({ athleteTypes: { contains: t } })) } : {}),
+    };
 
     /* ONE grouped aggregate covers every metric. Both extremes are pulled so
        lower-is-better boards (pop time, sprints) and higher-is-better boards
@@ -122,7 +261,8 @@ export class LeaderboardsService {
         metricType: { in: LEADERBOARD_METRICS },
         value: { gt: 0 },
         source: { startsWith: 'REPORT_' },
-        ...(allAges ? {} : { player: { gradYear: year } }),
+        ...(since ? { recordedAt: { gte: since } } : {}),
+        ...(Object.keys(playerWhere).length ? { player: { is: playerWhere } } : {}),
       },
       _max: { value: true },
       _min: { value: true },
@@ -157,7 +297,7 @@ export class LeaderboardsService {
           (lowerIsBetter ? a.value - b.value : b.value - a.value) ||
           a.playerId.localeCompare(b.playerId),
         )
-        .slice(0, 15)
+        .slice(0, s.size)
         .forEach((e, i) =>
           rows.push({
             gradYear: year,
@@ -191,7 +331,9 @@ export class LeaderboardsService {
    * same gradYear+metric — same source of truth the leaderboard page
    * uses, so the numbers always agree.
    */
-  async getPlayerRank(playerId: string) {
+  async getPlayerRank(playerId: string, role?: string) {
+    await this.assertCanView(role);
+    const s = await this.getSettings();
     const player = await this.prisma.player.findUnique({
       where: { id: playerId },
       select: { id: true, gradYear: true },
@@ -199,7 +341,7 @@ export class LeaderboardsService {
     if (!player || player.gradYear == null) return [];
 
     const entries = await this.prisma.leaderboardEntry.findMany({
-      where: { playerId, gradYear: player.gradYear },
+      where: { playerId, gradYear: player.gradYear, metricType: { in: s.metrics } },
       orderBy: { rank: 'asc' },
     });
     if (entries.length === 0) return [];

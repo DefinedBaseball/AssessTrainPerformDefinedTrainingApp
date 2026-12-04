@@ -46,6 +46,7 @@
    ───────────────────────────────────────────────────────────────── */
 
 import { openCameraStream } from '@/lib/camera-capture';
+import { syncCameraSettings } from '@/lib/camera-labels';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -307,6 +308,8 @@ export default function LiveAtBatPage() {
   // user navigated away mid-recording.
   const isMountedRef = useRef(true);
   useEffect(() => { isMountedRef.current = true; return () => { isMountedRef.current = false; }; }, []);
+  /* Recording quality is academy-wide (Settings -> Cameras): pull the latest. */
+  useEffect(() => { void syncCameraSettings(); }, []);
 
   /* Warn before tab-close/refresh while any at-bat clip is undecided or
      mid-upload — same in-memory-recording protection as Live Training. */

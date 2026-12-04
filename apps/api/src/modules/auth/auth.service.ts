@@ -15,6 +15,7 @@ import * as bcrypt from 'bcryptjs';
 import { signJwt, JwtPayload, CoachLevel } from './jwt.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { MailService } from '../mail/mail.service';
+import { maskEmail } from '../mail/mail.templates';
 import { AcademyService } from '../academy/academy.service';
 import { parsePhotoDataUrl, isPhotoId } from '../../common/photo.util';
 import { SendLimiter } from './send-limiter';
@@ -346,6 +347,7 @@ export class AuthService {
     if (dto.name !== undefined) data.name = dto.name?.trim() || null;
     if (dto.phone !== undefined) data.phone = dto.phone?.trim() || null;
     if (dto.position !== undefined) data.position = dto.position?.trim() || null;
+    let oldEmail: string | null = null;
     // Email is the login username; anyone may change their own. (The prod
     // seed used to key the starter admins by email and would re-create one
     // after a rename -- it now only runs on an empty database.)
@@ -366,6 +368,7 @@ export class AuthService {
         if (!dto.currentPassword || !(await this.verifyPassword(dto.currentPassword, me.password)))
           throw new BadRequestException('Enter your current password to change your email');
         data.email = email;
+        oldEmail = me.email;
       }
     }
     const user = await this.prisma.user.update({
@@ -373,7 +376,16 @@ export class AuthService {
       data,
       include: { player: true },
     });
+    if (oldEmail && data.email) this.noticeEmailChanged(oldEmail, data.email, user.name);
     return this.meShape(user);
+  }
+
+  /** Tell the OLD address its login moved (best effort, never blocks the
+   *  change): if someone else made it, the owner hears about it. */
+  private noticeEmailChanged(oldEmail: string, newEmail: string, name: string | null) {
+    void this.mail
+      .sendTemplate('EMAIL_CHANGED', oldEmail, { name, url: `${this.mail.webAppUrl}/login`, detail: maskEmail(newEmail) })
+      .catch(() => undefined);
   }
 
   /** Change the current user's password (requires the current one). */
@@ -1146,6 +1158,7 @@ export class AuthService {
       if (existing && existing.id !== targetUserId)
         throw new ConflictException('That email is already in use');
       await this.prisma.user.update({ where: { id: targetUserId }, data: { email } });
+      this.noticeEmailChanged(target.email, email, target.name);
     }
     return { ok: true, email };
   }

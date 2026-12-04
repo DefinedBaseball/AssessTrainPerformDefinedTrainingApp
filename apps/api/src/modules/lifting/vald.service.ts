@@ -3,6 +3,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import type { JwtPayload } from '../auth/jwt.util';
 import { LiftingService } from './lifting.service';
 import { AcademyService } from '../academy/academy.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { ValdClient } from './vald-client';
 import type { ValdMeta } from './lifting-catalog';
 import {
@@ -103,7 +104,13 @@ export class ValdService implements OnApplicationBootstrap, OnModuleDestroy {
   private historyCache: { at: number; data: ValdHistory } | null = null;
   private physicalShownThisRun = new Set<string>();
 
-  constructor(private prisma: PrismaService, private vald: ValdClient, private lifting: LiftingService, private academy: AcademyService) {}
+  constructor(
+    private prisma: PrismaService,
+    private vald: ValdClient,
+    private lifting: LiftingService,
+    private academy: AcademyService,
+    private notifications: NotificationsService,
+  ) {}
 
   /* ── Automatic pull ────────────────────────────────────────────────── */
 
@@ -125,10 +132,36 @@ export class ValdService implements OnApplicationBootstrap, OnModuleDestroy {
     const startedAt = new Date();
     const from = Number.isNaN(last) ? new Date(startedAt.getTime() - s.auto.everyDays * DAY) : new Date(last);
     const report = await this.run('auto', s.auto, from, startedAt);
+    await this.alertCoaches(report);
     if (!report.error) {
       const fresh = await this.settings();
       fresh.auto.lastRunAt = startedAt.toISOString();
       await this.writeSettings(fresh);
+    }
+  }
+
+  /** Settings → Notifications → "VALD, MOVE & TrackMan Imports": one bell
+   *  entry per automatic pull -- failed, unmatched athletes, or what came in.
+   *  Quiet when an automatic pull found nothing new. Never throws. */
+  private async alertCoaches(r: PullReport) {
+    try {
+      const n = r.unmatched.length;
+      let title: string | null = null;
+      let body = '';
+      if (r.error) {
+        title = 'VALD automatic pull failed';
+        body = r.error;
+      } else if (n) {
+        title = `VALD pull: ${n} athlete${n === 1 ? '' : 's'} not matched`;
+        body = `${r.unmatched.slice(0, 5).map((u) => u.name).join(', ')}${n > 5 ? '…' : ''} -- add or fix them in Settings → Lifting → VALD Import. ${r.added} new test${r.added === 1 ? '' : 's'} saved.`;
+      } else if (r.added || r.replaced) {
+        title = `VALD pull: ${r.added} new test${r.added === 1 ? '' : 's'}`;
+        body = [r.replaced ? `${r.replaced} updated` : '', r.weighIns ? `${r.weighIns} weigh-in${r.weighIns === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ') || 'Saved to the Lifting Reports.';
+      }
+      if (!title) return;
+      await this.notifications.notifyAllCoaches({ type: 'DATA_IMPORT', title, body, linkUrl: '/settings?tab=lifting&sub=vald', entityId: `vald:${r.startedAt}` });
+    } catch (e) {
+      this.logger.warn(`VALD alert: ${(e as Error)?.message || e}`);
     }
   }
 

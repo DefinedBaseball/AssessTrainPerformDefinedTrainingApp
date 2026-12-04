@@ -9,12 +9,15 @@ import { MailService } from '../mail/mail.service';
  */
 const EMAIL_SUBJECTS: Record<string, ReadonlySet<string>> = {
   PLAYER: new Set(['COACH_REVIEW']),
-  COACH: new Set(['ACCOUNT_REQUEST', 'ACCOUNT_DELETION', 'INQUIRY', 'MESSAGE', 'VIDEO', 'PROFILE_UPDATE']),
+  COACH: new Set([
+    'ACCOUNT_REQUEST', 'PARENT_LINK_REQUEST', 'ACCOUNT_DELETION', 'INQUIRY', 'MESSAGE', 'VIDEO', 'PROFILE_UPDATE',
+    'DATA_IMPORT', 'CHECK_IN_ALERT', 'JOURNAL_ENTRY',
+  ]),
 };
 
 /* Coach alerts that can come often -- their email starts OFF until the coach
    turns it on in Settings. Everything else defaults ON. */
-const EMAIL_DEFAULT_OFF: ReadonlySet<string> = new Set(['MESSAGE', 'VIDEO', 'PROFILE_UPDATE']);
+const EMAIL_DEFAULT_OFF: ReadonlySet<string> = new Set(['MESSAGE', 'VIDEO', 'PROFILE_UPDATE', 'CHECK_IN_ALERT', 'JOURNAL_ENTRY']);
 
 export type NotificationType =
   | 'ACCOUNT_REQUEST'
@@ -30,7 +33,13 @@ export type NotificationType =
   | 'ACCOUNT_DELETION'
   | 'PARENT_LINK_REQUEST'
   /** An invited athlete finished signing up (told to the coach who invited them). */
-  | 'INVITE_ACCEPTED';
+  | 'INVITE_ACCEPTED'
+  /** A VALD pull / MOVE session / emailed TrackMan report failed or couldn't be matched to an athlete. */
+  | 'DATA_IMPORT'
+  /** Low check-in ratings, and the evening list of athletes who missed check-in. */
+  | 'CHECK_IN_ALERT'
+  /** An athlete wrote a journal entry. */
+  | 'JOURNAL_ENTRY';
 
 export interface NotificationPayload {
   type: NotificationType;
