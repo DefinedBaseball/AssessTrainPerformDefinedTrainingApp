@@ -9,7 +9,7 @@ import Link from 'next/link';
 import * as api from '@/lib/api';
 import type { HitTraxCapture, HitTraxReview, Player } from '@/lib/api';
 import theme from '../dashTheme.module.css';
-import { loadRecent, playerName } from './AthletePicker';
+import { playerName } from './AthletePicker';
 import { ConfirmDialog, fmtTime, fmtWhen } from './ui';
 import styles from './hittrax.module.css';
 
@@ -74,14 +74,13 @@ export function ReviewView({
     return m;
   }, [players, capture.athletes, review]);
 
-  /* Choices for a row: everyone in this capture + recent hitters. The bulk
+  /* Choices for a row: everyone in this capture. The bulk
      "Give to" list has the whole roster. */
   const rowChoices = useMemo(() => {
     const ids = new Set<string>([
       ...Object.keys(capture.athletes),
       ...Object.keys(review?.names ?? {}),
       ...Object.values(picks).filter(Boolean) as string[],
-      ...loadRecent(),
     ]);
     return [...ids].filter((x) => names[x]).sort((a, b) => names[a].localeCompare(names[b]));
   }, [capture.athletes, review, picks, names]);

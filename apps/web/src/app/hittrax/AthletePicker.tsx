@@ -1,9 +1,14 @@
 'use client';
 
-/* Who's hitting: search the roster or tap a recent hitter. Used on the
-   capture page and inside the floating always-on-top window. */
+/* Who's hitting. Used on the capture page and inside the floating
+   always-on-top window.
+     - Search box = a drop-down of the whole roster, A–Z. Click it (or the
+       arrow) to scroll the list; type to narrow it. Arrow keys + Enter work.
+     - "Athletes" = everyone picked in THIS capture, in the order they were
+       first picked (so the buttons stay put through a rotation). It comes
+       from the capture itself, so a new capture starts with an empty list. */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Player } from '@/lib/api';
 import styles from './hittrax.module.css';
 
@@ -11,47 +16,66 @@ export function playerName(p: Pick<Player, 'firstName' | 'lastName'> | undefined
   return p ? `${p.firstName} ${p.lastName}`.trim() : '';
 }
 
-const RECENT_KEY = 'hittrax.recentHitters';
-
-export function loadRecent(): string[] {
-  try {
-    const a = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
-    return Array.isArray(a) ? a.filter((x) => typeof x === 'string').slice(0, 12) : [];
-  } catch { return []; }
-}
-
-export function pushRecent(id: string): string[] {
-  const next = [id, ...loadRecent().filter((x) => x !== id)].slice(0, 12);
-  try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { /* private mode */ }
-  return next;
-}
-
 export function AthletePicker({
-  players, currentId, recentIds, onPick, compact = false, disabled = false,
+  players, currentId, athleteIds, onPick, compact = false, disabled = false,
 }: {
   players: Player[];
   currentId: string | null;
-  recentIds: string[];
+  /** Athletes picked in this capture, in the order they were first picked. */
+  athleteIds: string[];
   onPick: (id: string | null) => void;
   compact?: boolean;
   disabled?: boolean;
 }) {
   const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+
   const byId = useMemo(() => new Map(players.map((p) => [p.id, p])), [players]);
   const current = currentId ? byId.get(currentId) : undefined;
+  const roster = useMemo(
+    () => [...players].sort((a, b) => playerName(a).localeCompare(playerName(b))),
+    [players],
+  );
   const results = useMemo(() => {
     const s = q.trim().toLowerCase();
-    if (!s) return [];
-    return players
-      .filter((p) => playerName(p).toLowerCase().includes(s))
-      .sort((a, b) => playerName(a).localeCompare(playerName(b)))
-      .slice(0, compact ? 6 : 8);
-  }, [players, q, compact]);
-  const recent = recentIds.map((id) => byId.get(id)).filter(Boolean) as Player[];
+    return s ? roster.filter((p) => playerName(p).toLowerCase().includes(s)) : roster;
+  }, [roster, q]);
+  const athletes = athleteIds.map((id) => byId.get(id)).filter(Boolean) as Player[];
 
+  // Keep the highlighted row in range and in view.
+  useEffect(() => { setActive(0); }, [q]);
+  useEffect(() => {
+    if (!open) return;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-i="${active}"]`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [active, open]);
+
+  const close = () => { setOpen(false); setQ(''); };
   const pick = (id: string | null) => {
-    setQ('');
+    close();
+    inputRef.current?.blur();
     onPick(id);
+  };
+
+  const onKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) { setOpen(true); return; }
+      setActive((i) => Math.min(i + 1, results.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActive((i) => Math.max(i - 1, 0));
+    } else if (e.key === 'Enter') {
+      const p = results[active];
+      if (open && p) { e.preventDefault(); pick(p.id); }
+    } else if (e.key === 'Escape') {
+      close();
+      inputRef.current?.blur();
+    }
   };
 
   return (
@@ -65,30 +89,67 @@ export function AthletePicker({
           </button>
         )}
       </div>
-      <input
-        className={styles.search}
-        type="search"
-        placeholder="Search athletes…"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        onKeyDown={(e) => { if (e.key === 'Enter' && results[0]) pick(results[0].id); }}
-        disabled={disabled}
-        aria-label="Search athletes"
-      />
-      {results.length > 0 && (
-        <div className={styles.results}>
-          {results.map((p) => (
-            <button key={p.id} type="button" className={styles.resultBtn} onClick={() => pick(p.id)} disabled={disabled}>
-              {playerName(p)}
-            </button>
-          ))}
-        </div>
-      )}
-      {recent.length > 0 && (
+
+      <div className={styles.combo}>
+        <input
+          ref={inputRef}
+          className={styles.search}
+          type="text"
+          placeholder="Search athletes…"
+          value={q}
+          onChange={(e) => { setQ(e.target.value); setOpen(true); }}
+          onFocus={() => setOpen(true)}
+          onClick={() => setOpen(true)}
+          onBlur={close}
+          onKeyDown={onKey}
+          disabled={disabled}
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-autocomplete="list"
+          aria-label="Search athletes"
+          autoComplete="off"
+        />
+        <button
+          type="button"
+          className={styles.comboToggle}
+          aria-label={open ? 'Close athlete list' : 'Open athlete list'}
+          tabIndex={-1}
+          disabled={disabled}
+          // Keep focus in the box: the box's blur is what closes the list.
+          onMouseDown={(e) => {
+            e.preventDefault();
+            if (open) { close(); inputRef.current?.blur(); } else inputRef.current?.focus();
+          }}
+        >
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d={open ? 'M2 8l4-4 4 4' : 'M2 4l4 4 4-4'} /></svg>
+        </button>
+        {open && !disabled && (
+          <div ref={listRef} id={listId} className={styles.comboList} role="listbox" aria-label="Athletes A–Z">
+            {results.length === 0 && <div className={styles.comboEmpty}>No athlete matches “{q.trim()}”.</div>}
+            {results.map((p, i) => (
+              <div
+                key={p.id}
+                data-i={i}
+                role="option"
+                aria-selected={i === active}
+                className={`${styles.comboItem} ${i === active ? styles.comboItemActive : ''} ${p.id === currentId ? styles.comboItemOn : ''}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onMouseEnter={() => setActive(i)}
+                onClick={() => pick(p.id)}
+              >
+                {playerName(p)}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {athletes.length > 0 && (
         <>
-          <div className={styles.recentLabel}>Recent</div>
+          <div className={styles.recentLabel}>Athletes</div>
           <div className={styles.recentGrid}>
-            {recent.map((p) => (
+            {athletes.map((p) => (
               <button
                 key={p.id}
                 type="button"

@@ -12,7 +12,7 @@ import type { HitTraxCapture, HitTraxPitch, Player } from '@/lib/api';
 import type { TrackedSwing, TrackerEvent } from '@/lib/hittrax/tracker';
 import theme from '../dashTheme.module.css';
 import { CaptureEngine, type EngineStatus } from './capture-engine';
-import { AthletePicker, loadRecent, playerName, pushRecent } from './AthletePicker';
+import { AthletePicker, playerName } from './AthletePicker';
 import { usePipWindow } from './usePipWindow';
 import { ConfirmDialog, fmtTime, fmtWhen } from './ui';
 import styles from './hittrax.module.css';
@@ -65,7 +65,14 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   const [current, setCurrent] = useState<string | null>(lastSel);
   const currentRef = useRef<string | null>(lastSel);
   const [players, setPlayers] = useState<Player[]>([]);
-  const [recent, setRecent] = useState<string[]>([]);
+  /* "Athletes" buttons: everyone picked in THIS capture, in the order first
+     picked. Rebuilt from the capture's saved picks, so a reload keeps them
+     and a new capture starts empty. */
+  const [sessionIds, setSessionIds] = useState<string[]>(() => {
+    const ids: string[] = [];
+    for (const s of capture.selections) if (s.playerId && !ids.includes(s.playerId)) ids.push(s.playerId);
+    return ids;
+  });
   const [paused, setPaused] = useState(false);
   const beforePause = useRef<string | null>(null);
 
@@ -92,7 +99,6 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   const pip = usePipWindow();
 
   useEffect(() => {
-    setRecent(loadRecent());
     api.getPlayers().then(setPlayers).catch(() => setActionError('Couldn’t load the athlete list. Refresh the page.'));
   }, []);
 
@@ -236,7 +242,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
     if (pid === currentRef.current) return;
     currentRef.current = pid;
     setCurrent(pid);
-    if (pid) setRecent(pushRecent(pid));
+    if (pid) setSessionIds((ids) => (ids.includes(pid) ? ids : [...ids, pid]));
     selQueue.current.push({ playerId: pid, at: Date.now() });
     setUnsaved(dirty.current.size + selQueue.current.length);
     void flushRef.current(true);
@@ -289,10 +295,10 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   const counted = all.filter((p) => !p.removed);
 
   const moveChoices = useMemo(() => {
-    const ids = new Set<string>([...recent, ...groups.map(([k]) => k).filter((k) => k !== 'nobody')]);
+    const ids = new Set<string>([...sessionIds, ...groups.map(([k]) => k).filter((k) => k !== 'nobody')]);
     if (current) ids.add(current);
     return [...ids].filter((x) => names[x]).sort((a, b) => names[a].localeCompare(names[b]));
-  }, [recent, groups, current, names]);
+  }, [sessionIds, groups, current, names]);
 
   const toggle = (localId: number) => {
     setSelected((s) => {
@@ -439,7 +445,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
               </button>
             </div>
           ) : (
-            <AthletePicker players={players} currentId={current} recentIds={recent} onPick={pick} disabled={paused} />
+            <AthletePicker players={players} currentId={current} athleteIds={sessionIds} onPick={pick} disabled={paused} />
           )}
           {paused && <div className={styles.problem}>Paused — nothing is being read. Press Resume to carry on with the same hitter.</div>}
         </div>
@@ -547,7 +553,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
       {pip.win && createPortal(
         <div className={styles.pipBody}>
           {pipStatus}
-          <AthletePicker players={players} currentId={current} recentIds={recent} onPick={pick} compact disabled={paused} />
+          <AthletePicker players={players} currentId={current} athleteIds={sessionIds} onPick={pick} compact disabled={paused} />
           {paused && <div className={styles.problem}>Paused</div>}
         </div>,
         pip.win.document.body,
