@@ -267,6 +267,9 @@ export default function LiveTrainingPage() {
   // are also Map-based — one `<video>` preview per selected camera
   // in the recording grid.
   const streamsRef = useRef<Map<string, MediaStream>>(new Map());
+  /* Bumped when a camera opens, so its tile re-renders and shows the
+     "1080p · 60 fps" badge right away (streamsRef alone doesn't re-render). */
+  const [, setStreamsOpened] = useState(0);
   const recordersRef = useRef<Map<string, MediaRecorder>>(new Map());
   const chunksRef = useRef<Map<string, Blob[]>>(new Map());
   const videoElsRef = useRef<Map<string, HTMLVideoElement>>(new Map());
@@ -477,6 +480,7 @@ export default function LiveTrainingPage() {
             return;
           }
           streamsRef.current.set(id, stream);
+          setStreamsOpened((n) => n + 1);
           /* Attach to a preview element if one exists — the element
              refs are populated by the `<video ref=...>` callbacks
              below as React mounts the grid tiles. If the element
