@@ -9,6 +9,11 @@ class CollegeUpsertDto {
   logoUrl?: string | null;
   websiteUrl?: string | null;
   division?: string | null;
+  conference?: string | null;
+  city?: string | null;
+  state?: string | null;
+  shortName?: string | null;
+  baseball?: boolean | null;
 }
 
 class CollegePatchDto {
@@ -16,6 +21,11 @@ class CollegePatchDto {
   logoUrl?: string | null;
   websiteUrl?: string | null;
   division?: string | null;
+  conference?: string | null;
+  city?: string | null;
+  state?: string | null;
+  shortName?: string | null;
+  baseball?: boolean | null;
 }
 
 @ApiTags('colleges')
@@ -29,6 +39,28 @@ export class CollegesController {
   @ApiOperation({ summary: 'List all colleges' })
   findAll() {
     return this.svc.findAll();
+  }
+
+  /* Before ':id' so these paths aren't read as ids. */
+  @Get('public')
+  @Public()
+  @ApiOperation({ summary: 'College names, divisions, conferences and logos for the sign-up page (public)' })
+  publicList() {
+    return this.svc.publicList();
+  }
+
+  @Get('import-ncaa')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'What adding the NCAA D1/D2/D3 list would change (COACH only; changes nothing)' })
+  previewNcaa() {
+    return this.svc.previewNcaa();
+  }
+
+  @Post('import-ncaa')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'Add every NCAA D1/D2/D3 college with conference and logo (COACH only); safe to re-run' })
+  importNcaa() {
+    return this.svc.importNcaa();
   }
 
   /* The logo image. Public like the profile photos: an <img> can't send the

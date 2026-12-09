@@ -43,6 +43,8 @@ import { useAuth } from '@/lib/auth-context';
 import { useAcademy, AcademyContactLine } from '@/lib/academy';
 import * as api from '@/lib/api';
 import { DobPicker } from '@/components/DobPicker';
+import { HighSchoolPicker, usePublicHighSchools } from '@/components/HighSchoolPicker';
+import { CollegePicker, usePublicColleges } from '@/components/CollegePicker';
 import { normalizePositionsForSave } from '../athletes/[id]/helpers';
 import styles from './page.module.css';
 import { AccountTypeToggle } from './AccountTypeToggle';
@@ -109,6 +111,8 @@ export default function RegisterPage() {
   const [height, setHeight] = useState('');
   const [weight, setWeight] = useState('');
   const [highSchool, setHighSchool] = useState('');
+  const highSchoolList = usePublicHighSchools();
+  const collegeList = usePublicColleges();
   const [clubTeam, setClubTeam] = useState('');
   const [college, setCollege] = useState('');
   const [professionalTeam, setProfessionalTeam] = useState('');
@@ -399,7 +403,7 @@ export default function RegisterPage() {
           <div className={styles.row4}>
             <div className={styles.fieldGroup}>
               <label className={styles.label}>High School</label>
-              <input type="text" value={highSchool} onChange={(e) => setHighSchool(e.target.value)} placeholder="High school name" />
+              <HighSchoolPicker value={highSchool} onChange={setHighSchool} schools={highSchoolList} />
             </div>
             <div className={styles.fieldGroup}>
               <label className={styles.label}>Club Team</label>
@@ -407,7 +411,7 @@ export default function RegisterPage() {
             </div>
             <div className={styles.fieldGroup}>
               <label className={styles.label}>College</label>
-              <input type="text" value={college} onChange={(e) => setCollege(e.target.value)} placeholder="Current college" />
+              <CollegePicker value={college} onChange={setCollege} colleges={collegeList} placeholder="Current college" aria-label="Current college" />
             </div>
             <div className={styles.fieldGroup}>
               <label className={styles.label}>Professional Team</label>
@@ -463,7 +467,7 @@ export default function RegisterPage() {
           <div className={styles.row2}>
             <div className={styles.fieldGroup}>
               <label className={styles.label}>Committed To</label>
-              <input type="text" value={collegeCommit} onChange={(e) => setCollegeCommit(e.target.value)} placeholder="University" />
+              <CollegePicker value={collegeCommit} onChange={setCollegeCommit} colleges={collegeList} emptyLabel="Uncommitted" aria-label="Committed to" />
             </div>
           </div>
           {/* One-Off Logo sits beside Committed To in Edit Profile. Omitted

@@ -1,18 +1,24 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { HighSchoolsService } from './high-schools.service';
-import { Roles } from '../auth/jwt.guard';
+import { Public, Roles } from '../auth/jwt.guard';
 
 class HighSchoolUpsertDto {
   name!: string;
   logoUrl?: string | null;
   websiteUrl?: string | null;
+  conference?: string | null;
+  conference2?: string | null;
+  city?: string | null;
 }
 
 class HighSchoolPatchDto {
   name?: string;
   logoUrl?: string | null;
   websiteUrl?: string | null;
+  conference?: string | null;
+  conference2?: string | null;
+  city?: string | null;
 }
 
 @ApiTags('high-schools')
@@ -25,6 +31,35 @@ export class HighSchoolsController {
   @ApiOperation({ summary: 'List all high schools' })
   findAll() {
     return this.svc.findAll();
+  }
+
+  /* Before ':id' so these paths aren't read as ids. */
+  @Public()
+  @Get('public')
+  @ApiOperation({ summary: 'School names, conferences and logos for the sign-up / inquiry pages (public)' })
+  publicList() {
+    return this.svc.publicList();
+  }
+
+  @Post('import-mn')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'Add the Minnesota high schools by conference (COACH only); safe to re-run' })
+  importMinnesota() {
+    return this.svc.importMinnesota();
+  }
+
+  @Get('athlete-matches')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'Athletes whose school is spelled differently from a list school (COACH only)' })
+  athleteMatches() {
+    return this.svc.athleteMatches();
+  }
+
+  @Post('athlete-matches')
+  @Roles('COACH')
+  @ApiOperation({ summary: "Switch those athletes to the list's spelling (COACH only)" })
+  applyAthleteMatches() {
+    return this.svc.applyAthleteMatches();
   }
 
   @Post()

@@ -1,0 +1,28 @@
+/* College drop-down extras; the box, list, headings and rows share
+   HighSchoolPicker.module.css so both pickers look the same. */
+
+/* A division starts: a quiet banner above its first conference heading
+   (not sticky -- the conference heading below it is). */
+.division {
+  padding: 10px 12px 4px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #2eb872;
+}
+
+.confName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The "Uncommitted" row at the top. */
+.none {
+  color: var(--text-secondary, #a4adb3);
+  font-style: italic;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  margin-bottom: 2px;
+}

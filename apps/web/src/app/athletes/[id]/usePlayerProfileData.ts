@@ -115,7 +115,7 @@ export function usePlayerProfileData(
       api.getPlayerReports(playerId).catch(() => []),
       progressPromise,
       withColleges
-        ? api.getColleges().catch(() => [] as api.College[])
+        ? api.getCollegesCached().catch(() => [] as api.College[])
         : Promise.resolve([] as api.College[]),
     ]).then(([p, top, vids, reps, progress, colls]) => {
       if (cancelled) return;

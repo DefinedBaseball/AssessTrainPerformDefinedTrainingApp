@@ -27,6 +27,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
+import { HighSchoolPicker } from '@/components/HighSchoolPicker';
+import { CollegePicker } from '@/components/CollegePicker';
 import { DobPicker } from '@/components/DobPicker';
 import { ATHLETE_TYPES } from '@/lib/athlete-types';
 import { normalizePositionsForSave } from '../../athletes/[id]/helpers';
@@ -109,9 +111,11 @@ export default function NewPlayerPage() {
 
   /* Suggestions for the High School box (Settings -> Teams & Colleges). */
   const [highSchoolList, setHighSchoolList] = useState<api.HighSchool[]>([]);
+  const [collegeList, setCollegeList] = useState<api.College[]>([]);
   useEffect(() => {
     if (!isCoach) return;
     api.getHighSchools().then(setHighSchoolList).catch(() => {});
+    api.getCollegesCached().then(setCollegeList).catch(() => {});
   }, [isCoach]);
 
   const togglePosition = (pos: string) => {
@@ -356,10 +360,7 @@ export default function NewPlayerPage() {
         <div className={styles.row4}>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>High School</label>
-            <input type="text" value={highSchool} onChange={e => setHighSchool(e.target.value)} placeholder="High school name" list="new-athlete-high-schools" autoComplete="off" />
-            <datalist id="new-athlete-high-schools">
-              {highSchoolList.map((h) => <option key={h.id} value={h.name} />)}
-            </datalist>
+            <HighSchoolPicker value={highSchool} onChange={setHighSchool} schools={highSchoolList} />
           </div>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>Club Team</label>
@@ -367,7 +368,7 @@ export default function NewPlayerPage() {
           </div>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>College</label>
-            <input type="text" value={college} onChange={e => setCollege(e.target.value)} placeholder="Current college" />
+            <CollegePicker value={college} onChange={setCollege} colleges={collegeList} placeholder="Current college" aria-label="Current college" />
           </div>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>Professional Team</label>
@@ -437,7 +438,7 @@ export default function NewPlayerPage() {
         <div className={styles.row}>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>Committed To</label>
-            <input type="text" value={collegeCommit} onChange={e => setCollegeCommit(e.target.value)} placeholder="University" />
+            <CollegePicker value={collegeCommit} onChange={setCollegeCommit} colleges={collegeList} emptyLabel="Uncommitted" aria-label="Committed to" />
           </div>
         </div>
 

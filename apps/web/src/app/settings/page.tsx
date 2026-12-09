@@ -5,7 +5,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
-import type { ClubTeam, College, ClubTeamInput, CollegeInput } from '@/lib/api';
+import type { ClubTeam, College, ClubTeamInput, CollegeInput, HighSchool, HighSchoolInput } from '@/lib/api';
+import { MN_CONFERENCES, mnConference } from '@/lib/mn-conferences';
+import { COLLEGE_CONFERENCES } from '@/lib/college-conferences';
+import { groupCollegesByConference, searchColleges } from '@/components/CollegePicker';
 import { SignOutEverywhereButton } from '@/components/SignOutEverywhereButton';
 import { ProfilePhotoPicker } from '@/components/ProfilePhotoPicker';
 import { AthleteAvatar } from '@/components/AthleteAvatar';
@@ -1578,13 +1581,13 @@ function TeamsAndCollegesTab() {
       <EntityCrudCard
         kind="college"
         title="Colleges"
-        description="Schools that appear as commitment options on player profiles."
+        description="The College and Committed To drop-downs on athlete profiles, Add Athlete and sign-up, grouped by division and conference. Renaming one here renames it on every athlete who lists it."
         addLabel="Add College"
       />
       <EntityCrudCard
         kind="highSchool"
         title="High Schools"
-        description="Schools the High School box on athlete profiles suggests as you type. Renaming one here renames it on every athlete who lists it."
+        description="The High School drop-down on athlete profiles, Add Athlete, sign-up and the inquiry form, grouped by conference. Renaming one here renames it on every athlete who lists it."
         addLabel="Add High School"
       />
     </div>
@@ -1592,14 +1595,14 @@ function TeamsAndCollegesTab() {
 }
 
 type EntityKind = 'clubTeam' | 'college' | 'highSchool';
-type EntityRecord = ClubTeam | College;
+type EntityRecord = ClubTeam | College | HighSchool;
 
 /* The three lists share one card; this picks the right endpoints. All three
    are stored on athletes by NAME, so rename/delete carry to them. */
 const ENTITY_API: Record<EntityKind, {
   list: () => Promise<EntityRecord[]>;
-  create: (d: ClubTeamInput | CollegeInput) => Promise<unknown>;
-  update: (id: string, d: ClubTeamInput | CollegeInput) => Promise<{ athletesUpdated?: number }>;
+  create: (d: ClubTeamInput | CollegeInput | HighSchoolInput) => Promise<unknown>;
+  update: (id: string, d: ClubTeamInput | CollegeInput | HighSchoolInput) => Promise<{ athletesUpdated?: number }>;
   remove: (id: string) => Promise<{ athletesCleared: number }>;
   usage: (id: string) => Promise<{ athletes: number }>;
   what: string;
@@ -1652,6 +1655,15 @@ function EntityCrudCard({
      string so an unrecognised legacy value survives an edit round-trip
      instead of being silently reset. */
   const [formDivision, setFormDivision] = useState('');
+  /* High Schools only: conference (+ a second one a few schools have) and city. */
+  const [formConference, setFormConference] = useState('');
+  const [formConference2, setFormConference2] = useState('');
+  const [formCity, setFormCity] = useState('');
+  /* Colleges only: two-letter state (conference + city share the fields above). */
+  const [formState, setFormState] = useState('');
+  /* High Schools / Colleges list: search + which conference groups are open. */
+  const [hsQuery, setHsQuery] = useState('');
+  const [openConfs, setOpenConfs] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
 
   async function load() {
@@ -1680,6 +1692,10 @@ function EntityCrudCard({
     setFormLogoDataUrl(null);
     setFormWebsite('');
     setFormDivision('');
+    setFormConference('');
+    setFormConference2('');
+    setFormCity('');
+    setFormState('');
   }
 
   function openEdit(r: EntityRecord) {
@@ -1690,6 +1706,10 @@ function EntityCrudCard({
     setFormLogoDataUrl(null);
     setFormWebsite(r.websiteUrl || '');
     setFormDivision((r as College).division || '');
+    setFormConference((r as HighSchool).conference || '');
+    setFormConference2((r as HighSchool).conference2 || '');
+    setFormCity((r as HighSchool).city || '');
+    setFormState((r as College).state || '');
   }
 
   function cancel() {
@@ -1700,6 +1720,10 @@ function EntityCrudCard({
     setFormLogoDataUrl(null);
     setFormWebsite('');
     setFormDivision('');
+    setFormConference('');
+    setFormConference2('');
+    setFormCity('');
+    setFormState('');
   }
 
   /* Read the picked logo file into a base64 data URL. Stored in
@@ -1742,13 +1766,23 @@ function EntityCrudCard({
         formLogoDataUrl
           ? formLogoDataUrl
           : (formLogo.trim() || null);
-      const payload: ClubTeamInput | CollegeInput = {
+      const payload: ClubTeamInput | CollegeInput | HighSchoolInput = {
         name: trimmed,
         logoUrl: resolvedLogo,
         websiteUrl: formWebsite.trim() || null,
         /* Colleges only. The ClubTeam DTO has no `division`, so it is
            spread in conditionally rather than always sent as null. */
-        ...(kind === 'college' ? { division: formDivision || null } : {}),
+        ...(kind === 'college' ? {
+          division: formDivision || null,
+          conference: formConference.trim() || null,
+          city: formCity.trim() || null,
+          state: formState.trim() || null,
+        } : {}),
+        ...(kind === 'highSchool' ? {
+          conference: formConference || null,
+          conference2: (formConference2 && formConference2 !== formConference) ? formConference2 : null,
+          city: formCity.trim() || null,
+        } : {}),
       };
       if (editingId === 'new') {
         await ENTITY_API[kind].create(payload);
@@ -1781,6 +1815,89 @@ function EntityCrudCard({
       setError(e?.message || 'Could not add schools');
     } finally {
       setImporting(false);
+    }
+  }
+
+  /* High Schools: the Minnesota list by conference (GoBound, double-checked
+     against each school page, the Wikipedia MSHSL list and every MSHSL
+     school page), then an offer to switch athletes whose school is spelled
+     differently. */
+  async function importMinnesota() {
+    if (!confirm('Add the Minnesota high schools (about 520), grouped by conference, with their logos?\n\n'
+      + 'About 80 smaller schools whose conference isn\'t certain are added without one (the drop-down lists them under "Other schools").\n\n'
+      + 'Schools already on your list keep their names; only an empty conference, city or logo is filled in. Nothing on athlete profiles changes.')) return;
+    setImporting(true);
+    setError('');
+    try {
+      const r = await api.importMinnesotaHighSchools();
+      await load();
+      const kept = r.matched.length ? ` ${r.matched.length} you already had (spelled your way) ${r.matched.length === 1 ? 'was' : 'were'} kept.` : '';
+      setFeedback(`Added ${r.added} school${r.added === 1 ? '' : 's'}; filled in ${r.updated}.${kept}`);
+      setTimeout(() => setFeedback(''), 6000);
+      const m = await api.getHighSchoolAthleteMatches().catch(() => null);
+      if (m && m.changes.length) void matchAthletes(m.changes);
+    } catch (e: any) {
+      setError(e?.message || 'Could not add the Minnesota schools');
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  /* Colleges: every NCAA D1/D2/D3 school by conference, replacing the
+     hand-made list -- a school already on it is matched and renamed to the
+     national spelling (its athletes follow), JUCO / NAIA entries are kept.
+     The confirm lists every rename first. */
+  async function importNcaa() {
+    setImporting(true);
+    setError('');
+    try {
+      const p = await api.previewNcaaColleges();
+      const parts = [
+        `Add the NCAA colleges: ${p.total} Division I, II and III schools, grouped by conference, with logos?`,
+        `• ${p.add} new school${p.add === 1 ? '' : 's'} added`,
+        `• ${p.update} already on your list get their division, conference and city (logos and websites you set are kept)`,
+      ];
+      if (p.renamed.length) {
+        const lines = p.renamed.slice(0, 12).map((r) => `   "${r.from}" → "${r.to}"${r.athletes ? ` (${r.athletes} athlete${r.athletes === 1 ? '' : 's'})` : ''}`);
+        if (p.renamed.length > 12) lines.push(`   and ${p.renamed.length - 12} more`);
+        parts.push(`• ${p.renamed.length} renamed to the NCAA's spelling (athletes follow):\n${lines.join('\n')}`);
+      }
+      if (p.kept) parts.push(`• ${p.kept} not in the NCAA (JUCO, NAIA...) stay exactly as they are`);
+      if (p.unsure.length) {
+        parts.push(`• ${p.unsure.length} left alone -- check them by hand:\n${p.unsure.slice(0, 8).map((u) => `   "${u.name}": ${u.why}`).join('\n')}`);
+      }
+      parts.push('Nothing is deleted.');
+      if (!confirm(parts.join('\n\n'))) return;
+      const r = await api.importNcaaColleges();
+      await load();
+      const ren = r.renamed.length ? ` Renamed ${r.renamed.length}.` : '';
+      setFeedback(`Added ${r.added} college${r.added === 1 ? '' : 's'}; updated ${r.updated}.${ren}`);
+      setTimeout(() => setFeedback(''), 6000);
+    } catch (e: any) {
+      setError(e?.message || 'Could not add the NCAA colleges');
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function matchAthletes(known?: { from: string; to: string; athletes: number }[]) {
+    setError('');
+    try {
+      const changes = known ?? (await api.getHighSchoolAthleteMatches()).changes;
+      if (!changes.length) {
+        setFeedback("Every athlete's school already matches the list (or isn't on it).");
+        setTimeout(() => setFeedback(''), 4000);
+        return;
+      }
+      const total = changes.reduce((n, c) => n + c.athletes, 0);
+      const lines = changes.slice(0, 15).map((c) => `• "${c.from}" → "${c.to}" (${c.athletes})`).join('\n');
+      const more = changes.length > 15 ? `\n• and ${changes.length - 15} more` : '';
+      if (!confirm(`${total} athlete${total === 1 ? ' has' : 's have'} a high school spelled differently from the list:\n\n${lines}${more}\n\nSwitch them to the list's spelling?`)) return;
+      const r = await api.applyHighSchoolAthleteMatches();
+      setFeedback(`Updated ${r.athletesUpdated} athlete${r.athletesUpdated === 1 ? '' : 's'} to the list's spelling.`);
+      setTimeout(() => setFeedback(''), 5000);
+    } catch (e: any) {
+      setError(e?.message || 'Could not match athletes');
     }
   }
 
@@ -1821,7 +1938,7 @@ function EntityCrudCard({
                     src={r.logoUrl}
                     alt=""
                     style={{
-                      width: 36, height: 36, borderRadius: 8, objectFit: 'cover',
+                      width: 36, height: 36, borderRadius: 8, objectFit: kind === 'highSchool' ? 'contain' : 'cover',
                       background: 'rgba(255,255,255,0.05)',
                       border: '1px solid var(--border)',
                       flexShrink: 0,
@@ -1844,6 +1961,16 @@ function EntityCrudCard({
                 )}
                 <div className={styles.rowLabel}>
                   <span className={styles.rowTitle}>{r.name}</span>
+                  {kind === 'highSchool' && ((r as HighSchool).city || (r as HighSchool).conference2) && (
+                    <span className={styles.rowSub}>
+                      {[(r as HighSchool).city, (r as HighSchool).conference2 && `Also in ${(r as HighSchool).conference2}`].filter(Boolean).join(' · ')}
+                    </span>
+                  )}
+                  {kind === 'college' && ((r as College).city || (r as College).state) && (
+                    <span className={styles.rowSub}>
+                      {[(r as College).city, (r as College).state].filter(Boolean).join(', ')}
+                    </span>
+                  )}
                   {r.websiteUrl && (
                     <span className={styles.rowSub}>
                       <a
@@ -1874,11 +2001,27 @@ function EntityCrudCard({
         </div>
         {editingId === null && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            {kind === 'highSchool' && (
-              <button className={styles.btnSecondary} onClick={() => void addFromAthletes()} disabled={importing}
-                title="Adds every school already typed on athlete profiles">
-                {importing ? 'Adding…' : 'Add from athletes'}
+            {kind === 'college' && (
+              <button className={styles.btnSecondary} onClick={() => void importNcaa()} disabled={importing}
+                title="Every NCAA Division I, II and III school by conference, with logos (safe to run again)">
+                {importing ? 'Adding…' : 'Add NCAA colleges'}
               </button>
+            )}
+            {kind === 'highSchool' && (
+              <>
+                <button className={styles.btnSecondary} onClick={() => void importMinnesota()} disabled={importing}
+                  title="The Minnesota high schools by conference, with logos (safe to run again)">
+                  {importing ? 'Adding…' : 'Add Minnesota schools'}
+                </button>
+                <button className={styles.btnSecondary} onClick={() => void addFromAthletes()} disabled={importing}
+                  title="Adds every school already typed on athlete profiles">
+                  Add from athletes
+                </button>
+                <button className={styles.btnSecondary} onClick={() => void matchAthletes()} disabled={importing}
+                  title="Switch athletes whose school is spelled differently (e.g. 'Rockford HS') to the list's name">
+                  Match athletes
+                </button>
+              </>
             )}
             <button className={styles.btn} onClick={openAdd}>+ {addLabel}</button>
           </div>
@@ -2028,6 +2171,59 @@ function EntityCrudCard({
               </select>
             </div>
           )}
+          {kind === 'college' && (
+            <>
+              <div className={styles.builderField} style={{ gridColumn: '1 / -1' }}>
+                <label>Conference (optional)</label>
+                <input
+                  className={styles.input}
+                  value={formConference}
+                  onChange={(e) => setFormConference(e.target.value)}
+                  list="college-conference-names"
+                  placeholder="Big Ten Conference"
+                />
+                <datalist id="college-conference-names">
+                  {COLLEGE_CONFERENCES.map((c) => <option key={c.name} value={c.name} />)}
+                </datalist>
+              </div>
+              <div className={styles.builderField}>
+                <label>City (optional)</label>
+                <input className={styles.input} value={formCity} onChange={(e) => setFormCity(e.target.value)} placeholder="Minneapolis" />
+              </div>
+              <div className={styles.builderField}>
+                <label>State (optional)</label>
+                <input className={styles.input} value={formState} onChange={(e) => setFormState(e.target.value.toUpperCase().slice(0, 2))} placeholder="MN" maxLength={2} />
+              </div>
+            </>
+          )}
+
+          {/* High Schools: conference (the list and the drop-down group by
+              it), an optional second one, and city. An unknown conference
+              is kept as an extra option so an edit can't drop it. */}
+          {kind === 'highSchool' && (
+            <>
+              <div className={styles.builderField}>
+                <label>Conference</label>
+                <select className={styles.select} value={formConference} onChange={(e) => setFormConference(e.target.value)}>
+                  <option value="">— No conference —</option>
+                  {MN_CONFERENCES.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                  {formConference && !mnConference(formConference) && <option value={formConference}>{formConference}</option>}
+                </select>
+              </div>
+              <div className={styles.builderField}>
+                <label>Also in (optional)</label>
+                <select className={styles.select} value={formConference2} onChange={(e) => setFormConference2(e.target.value)}>
+                  <option value="">— None —</option>
+                  {MN_CONFERENCES.filter((c) => c.name !== formConference).map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                  {formConference2 && !mnConference(formConference2) && <option value={formConference2}>{formConference2}</option>}
+                </select>
+              </div>
+              <div className={styles.builderField} style={{ gridColumn: '1 / -1' }}>
+                <label>City (optional)</label>
+                <input className={styles.input} value={formCity} onChange={(e) => setFormCity(e.target.value)} placeholder="Rochester" />
+              </div>
+            </>
+          )}
 
           <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
             <button className={styles.btnSecondary} onClick={cancel} disabled={saving}>Cancel</button>
@@ -2044,32 +2240,155 @@ function EntityCrudCard({
       ) : records.length === 0 ? (
         <div className={styles.empty}>No {title.toLowerCase()} yet. Click "{addLabel}" to create one.</div>
       ) : kind === 'college' ? (
-        /* Colleges group into division sections, ordered by
-           COLLEGE_DIVISIONS with unassigned schools last. Empty
-           divisions render nothing, so the headings that appear are
-           only the ones actually in use. */
-        <div>
-          {api.groupCollegesByDivision(records as College[]).map((section) => (
-            <div key={section.division} style={{ marginTop: 14 }}>
-              <div
-                style={{
-                  padding: '0 0 6px', marginBottom: 2,
-                  borderBottom: '1px solid var(--border)',
-                  fontSize: rem(11), fontWeight: 700, letterSpacing: '0.08em',
-                  textTransform: 'uppercase', color: 'var(--text-bright, #ffffff)',
-                }}
-              >
-                {section.division}
-              </div>
-              {section.colleges.map(renderRecordRow)}
-            </div>
-          ))}
-        </div>
+        renderCollegeGroups(records as College[])
+      ) : kind === 'highSchool' ? (
+        renderHighSchoolGroups(records as HighSchool[])
       ) : (
         <div>{records.map(renderRecordRow)}</div>
       )}
     </div>
   );
+
+  /* Colleges: division headings (NCAA D1, D2, D3, then JUCO / NAIA /
+     unassigned), conferences inside them A-Z. Conference groups start
+     closed -- the national list is 1,000+ schools -- and a search (same
+     rules as the College drop-down: "SEC", "D2", a city or state) opens
+     every group with a match. */
+  function renderCollegeGroups(list: College[]) {
+    const q = hsQuery.trim();
+    const sections = groupCollegesByConference(q ? searchColleges(list, q) : list);
+    const toggle = (n: string) => setOpenConfs((prev) => {
+      const next = new Set(prev);
+      if (next.has(n)) next.delete(n); else next.add(n);
+      return next;
+    });
+    const divCount = new Map<string, number>();
+    for (const sec of sections) divCount.set(sec.division, (divCount.get(sec.division) ?? 0) + sec.colleges.length);
+    let lastDivision = '';
+    return (
+      <div>
+        <input
+          className={styles.input}
+          value={hsQuery}
+          onChange={(e) => setHsQuery(e.target.value)}
+          placeholder={`Search ${list.length} colleges, conferences ("SEC"), cities or states…`}
+          aria-label="Search colleges"
+          style={{ marginTop: 6, marginBottom: 4 }}
+        />
+        {sections.length === 0 && <div className={styles.empty}>No college matches “{q}”.</div>}
+        {sections.map((sec) => {
+          const key = `${sec.division}|${sec.conference}`;
+          const open = !!q || openConfs.has(key);
+          const divider = sec.division !== lastDivision;
+          lastDivision = sec.division;
+          return (
+            <div key={key}>
+              {divider && (
+                <div
+                  style={{
+                    display: 'flex', marginTop: 18, padding: '0 0 6px',
+                    fontSize: rem(12), fontWeight: 800, letterSpacing: '0.1em',
+                    textTransform: 'uppercase', color: 'var(--accent)',
+                  }}
+                >
+                  <span>{sec.division}</span>
+                  <span style={{ marginLeft: 'auto', fontWeight: 600, letterSpacing: 0, color: 'var(--muted)' }}>{divCount.get(sec.division)}</span>
+                </div>
+              )}
+              <div style={{ marginTop: 6 }}>
+                <button
+                  type="button"
+                  onClick={() => toggle(key)}
+                  aria-expanded={open}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+                    padding: '0 0 6px', marginBottom: 2, background: 'none', border: 'none',
+                    borderBottom: '1px solid var(--border)', cursor: 'pointer', textAlign: 'left',
+                    fontSize: rem(11), fontWeight: 700, letterSpacing: '0.08em',
+                    textTransform: 'uppercase', color: 'var(--text-bright, #ffffff)',
+                  }}
+                >
+                  <span aria-hidden="true" style={{ width: 10, display: 'inline-block', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }}>▸</span>
+                  {sec.logo
+                    // eslint-disable-next-line @next/next/no-img-element
+                    ? <img src={sec.logo} alt="" style={{ width: 20, height: 20, objectFit: 'contain' }} />
+                    : null}
+                  <span>{sec.conference}</span>
+                  <span style={{ marginLeft: 'auto', fontWeight: 600, letterSpacing: 0, color: 'var(--muted)' }}>{sec.colleges.length}</span>
+                </button>
+                {open && (sec.colleges as College[]).map(renderRecordRow)}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  /* High Schools group by conference (A-Z, no conference last). Groups
+     start closed -- the Minnesota list is 400+ schools -- and a search
+     opens every group with a match. */
+  function renderHighSchoolGroups(list: HighSchool[]) {
+    const q = hsQuery.trim().toLowerCase();
+    const shown = q
+      ? list.filter((h) => `${h.name} ${h.city ?? ''} ${h.conference ?? ''} ${h.conference2 ?? ''}`.toLowerCase().includes(q))
+      : list;
+    const NONE = 'No conference';
+    const groups = new Map<string, HighSchool[]>();
+    for (const h of shown) {
+      const k = h.conference || NONE;
+      groups.set(k, [...(groups.get(k) ?? []), h]);
+    }
+    const names = [...groups.keys()].sort((a, b) => (a === NONE ? 1 : b === NONE ? -1 : a.localeCompare(b)));
+    const toggle = (n: string) => setOpenConfs((prev) => {
+      const next = new Set(prev);
+      if (next.has(n)) next.delete(n); else next.add(n);
+      return next;
+    });
+    return (
+      <div>
+        <input
+          className={styles.input}
+          value={hsQuery}
+          onChange={(e) => setHsQuery(e.target.value)}
+          placeholder={`Search ${list.length} schools, cities or conferences…`}
+          aria-label="Search high schools"
+          style={{ marginTop: 6, marginBottom: 4 }}
+        />
+        {names.length === 0 && <div className={styles.empty}>No school matches “{hsQuery.trim()}”.</div>}
+        {names.map((n) => {
+          const open = !!q || openConfs.has(n);
+          const logo = mnConference(n)?.logo;
+          const rows = groups.get(n)!.slice().sort((a, b) => a.name.localeCompare(b.name));
+          return (
+            <div key={n} style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                onClick={() => toggle(n)}
+                aria-expanded={open}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: 8, width: '100%',
+                  padding: '0 0 6px', marginBottom: 2, background: 'none', border: 'none',
+                  borderBottom: '1px solid var(--border)', cursor: 'pointer', textAlign: 'left',
+                  fontSize: rem(11), fontWeight: 700, letterSpacing: '0.08em',
+                  textTransform: 'uppercase', color: 'var(--text-bright, #ffffff)',
+                }}
+              >
+                <span aria-hidden="true" style={{ width: 10, display: 'inline-block', transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }}>▸</span>
+                {logo
+                  // eslint-disable-next-line @next/next/no-img-element
+                  ? <img src={logo} alt="" style={{ width: 20, height: 20, objectFit: 'contain' }} />
+                  : null}
+                <span>{n}</span>
+                <span style={{ marginLeft: 'auto', fontWeight: 600, letterSpacing: 0, color: 'var(--muted)' }}>{rows.length}</span>
+              </button>
+              {open && rows.map(renderRecordRow)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
 }
 
 /* ─── My Profile (athlete) ─────────────────────────────────────

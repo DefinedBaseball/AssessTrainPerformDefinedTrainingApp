@@ -4,6 +4,8 @@ import { rem } from '@/lib/rem';
 import type React from 'react';
 import { useState, useRef, useEffect } from 'react';
 import * as api from '@/lib/api';
+import { HighSchoolPicker } from '@/components/HighSchoolPicker';
+import { CollegePicker } from '@/components/CollegePicker';
 import type { Player } from '@/lib/api';
 import { parseAtBatXlsx } from '@/lib/atbat-parser';
 import { parsePopTimeCsv, mergeTypedWithCsv } from '@/lib/pop-time-csv';
@@ -435,7 +437,7 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
     (async () => {
       try {
         const [ct, co, hs] = await Promise.all([
-          api.getClubTeams(), api.getColleges(), api.getHighSchools().catch(() => [] as api.HighSchool[]),
+          api.getClubTeams(), api.getCollegesCached(), api.getHighSchools().catch(() => [] as api.HighSchool[]),
         ]);
         setClubTeams(ct);
         setColleges(co);
@@ -644,11 +646,14 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
         <div className={rs.summaryGrid}>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>High School</label>
-            {/* Suggests from Settings -> Teams & Colleges -> High Schools; any text still works. */}
-            <input type="text" className={rs.summaryInput} value={data.highSchool} onChange={e => update({ highSchool: e.target.value })} placeholder="High school name" list="report-high-schools" autoComplete="off" />
-            <datalist id="report-high-schools">
-              {highSchools.map((h) => <option key={h.id} value={h.name} />)}
-            </datalist>
+            {/* Settings -> Teams & Colleges -> High Schools, by conference; any text still works. */}
+            <HighSchoolPicker
+              value={data.highSchool}
+              onChange={(name) => update({ highSchool: name })}
+              schools={highSchools}
+              inputClassName={rs.summaryInput}
+              placeholder="Search or pick a high school"
+            />
           </div>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>Club Team</label>
@@ -714,7 +719,15 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
           </div>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>College</label>
-            <input type="text" className={rs.summaryInput} value={data.college} onChange={e => update({ college: e.target.value })} placeholder="Current college" />
+            {/* Settings -> Teams & Colleges -> Colleges, by division + conference; any text still works. */}
+            <CollegePicker
+              value={data.college}
+              onChange={(name) => update({ college: name })}
+              colleges={colleges}
+              inputClassName={rs.summaryInput}
+              placeholder="Current college"
+              aria-label="Current college"
+            />
           </div>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>Professional Team</label>
@@ -852,26 +865,26 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
         <div className={rs.summaryGrid}>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>Committed To</label>
-            <select
-              className={rs.summarySelect}
-              value={data.collegeCommit && colleges.some(c => c.name === data.collegeCommit) ? data.collegeCommit : (data.collegeCommit ? '' : '')}
-              onChange={(e) => {
-                if (e.target.value === SELECT_ADD_NEW) {
-                  setCollegeDraft({ name: '', logoUrl: '', websiteUrl: '' });
-                } else {
-                  update({ collegeCommit: e.target.value });
-                }
-              }}
-            >
-              <option value="">Uncommitted</option>
-              {colleges.map((c) => (
-                <option key={c.id} value={c.name}>{c.name}</option>
-              ))}
-              <option value={SELECT_ADD_NEW}>+ Add new college…</option>
-            </select>
-            {data.collegeCommit && !colleges.some(c => c.name === data.collegeCommit) && (
-              <div style={{ fontSize: rem(11), color: 'var(--muted)', marginTop: 4 }}>
-                Legacy value "{data.collegeCommit}" — pick from the list to normalize.
+            {/* Search the college list (every NCAA school once Settings ->
+                Colleges -> "Add NCAA colleges" has run); any text still works. */}
+            <CollegePicker
+              value={data.collegeCommit}
+              onChange={(name) => update({ collegeCommit: name })}
+              colleges={colleges}
+              inputClassName={rs.summaryInput}
+              emptyLabel="Uncommitted"
+              aria-label="Committed to"
+            />
+            {!collegeDraft && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, fontSize: rem(11), color: 'var(--muted)' }}>
+                {data.collegeCommit && !colleges.some(c => c.name === data.collegeCommit) && <span>Not on the college list.</span>}
+                <button
+                  type="button"
+                  onClick={() => setCollegeDraft({ name: data.collegeCommit && !colleges.some(c => c.name === data.collegeCommit) ? data.collegeCommit : '', logoUrl: '', websiteUrl: '' })}
+                  style={{ background: 'none', border: 'none', padding: 0, color: 'var(--accent)', cursor: 'pointer', fontSize: 'inherit' }}
+                >
+                  + Add new college…
+                </button>
               </div>
             )}
             {collegeDraft && (

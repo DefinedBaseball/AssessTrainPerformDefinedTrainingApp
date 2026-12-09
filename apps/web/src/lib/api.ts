@@ -3049,8 +3049,39 @@ export async function getClubTeamUsage(id: string): Promise<{ athletes: number }
 // High Schools (same shape as Club Teams; athletes store the name)
 // ──────────────────────────────────────────────────────────────
 
-export type HighSchool = ClubTeam;
-export type HighSchoolInput = ClubTeamInput;
+export interface HighSchool extends ClubTeam {
+  /** Athletic conference the list / drop-down groups by; a few schools are
+   *  in two (conference2). */
+  conference: string | null;
+  conference2: string | null;
+  city: string | null;
+}
+export interface HighSchoolInput extends ClubTeamInput {
+  conference?: string | null;
+  conference2?: string | null;
+  city?: string | null;
+}
+/** What the High School drop-down needs (also all the public list has). */
+export type HighSchoolOption = Pick<HighSchool, 'name' | 'conference' | 'conference2' | 'city' | 'logoUrl'>;
+
+/** The list for the sign-up and inquiry pages (no account needed). */
+export async function getPublicHighSchools(): Promise<HighSchoolOption[]> {
+  return request('/high-schools/public');
+}
+
+/** Settings: add the Minnesota schools by conference (safe to re-run). */
+export async function importMinnesotaHighSchools(): Promise<{ added: number; updated: number; total: number; matched: { list: string; yours: string }[] }> {
+  return request('/high-schools/import-mn', { method: 'POST' });
+}
+
+/** Athletes whose school is spelled differently from a list school. */
+export async function getHighSchoolAthleteMatches(): Promise<{ changes: { from: string; to: string; athletes: number }[] }> {
+  return request('/high-schools/athlete-matches');
+}
+
+export async function applyHighSchoolAthleteMatches(): Promise<{ athletesUpdated: number; spellings: number }> {
+  return request('/high-schools/athlete-matches', { method: 'POST' });
+}
 
 export async function getHighSchools(): Promise<HighSchool[]> {
   return request('/high-schools');
@@ -3089,6 +3120,14 @@ export interface College {
   logoUrl: string | null;
   websiteUrl: string | null;
   division: string | null;
+  /** From the national NCAA list: conference (the baseball one where it
+   *  differs), city / state, a short name search also matches ("LSU"), and
+   *  whether the school has baseball. Empty on a coach-added school. */
+  conference?: string | null;
+  city?: string | null;
+  state?: string | null;
+  shortName?: string | null;
+  baseball?: boolean | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -3098,23 +3137,74 @@ export interface CollegeInput {
   logoUrl?: string | null;
   websiteUrl?: string | null;
   division?: string | null;
+  conference?: string | null;
+  city?: string | null;
+  state?: string | null;
 }
+
+/** What the College drop-down needs (also all the public list has). */
+export type CollegeOption = Pick<College, 'name' | 'division' | 'logoUrl'>
+  & { conference?: string | null; city?: string | null; state?: string | null; shortName?: string | null };
 
 export async function getColleges(): Promise<College[]> {
   return request('/colleges');
 }
 
+/* The list is 1,000+ schools once the NCAA list is on, and every athlete
+   profile needs it (the commitment logo) -- load it once and reuse it for a
+   few minutes. Any add / edit / delete / import here drops the copy. */
+let collegeCache: { at: number; list: Promise<College[]> } | null = null;
+const COLLEGE_CACHE_MS = 5 * 60_000;
+
+/** getColleges(), reused for a few minutes (see above). */
+export function getCollegesCached(): Promise<College[]> {
+  if (!collegeCache || Date.now() - collegeCache.at > COLLEGE_CACHE_MS) {
+    const list = getColleges();
+    collegeCache = { at: Date.now(), list };
+    list.catch(() => { collegeCache = null; });
+  }
+  return collegeCache.list;
+}
+
+/** The list for the sign-up page (no account needed). */
+export async function getPublicColleges(): Promise<CollegeOption[]> {
+  return request('/colleges/public');
+}
+
+export interface NcaaImportPlan {
+  add: number;
+  update: number;
+  renamed: { from: string; to: string; athletes: number }[];
+  unsure: { name: string; why: string }[];
+  kept: number;
+  total: number;
+}
+
+/** Settings: what "Add NCAA colleges" would change (nothing is saved). */
+export async function previewNcaaColleges(): Promise<NcaaImportPlan> {
+  return request('/colleges/import-ncaa');
+}
+
+/** Settings: add every NCAA D1/D2/D3 college (safe to re-run). */
+export async function importNcaaColleges(): Promise<NcaaImportPlan & { added: number; updated: number }> {
+  collegeCache = null;
+  return request('/colleges/import-ncaa', { method: 'POST' });
+}
+
 export async function createCollege(data: CollegeInput): Promise<College> {
+  collegeCache = null;
   return request('/colleges', { method: 'POST', body: JSON.stringify(data) });
 }
 
 /** A rename is carried to every athlete committed to it (athletesUpdated). */
 export async function updateCollege(id: string, data: Partial<CollegeInput>): Promise<College & { athletesUpdated?: number }> {
+  collegeCache = null;
   return request(`/colleges/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
 }
 
 /** Deleting clears the commitment from every athlete committed to it. */
 export async function deleteCollege(id: string): Promise<{ ok: boolean; athletesCleared: number }> {
+  collegeCache = null;
   return request(`/colleges/${id}`, { method: 'DELETE' });
 }
 
@@ -3474,33 +3564,6 @@ export type CollegeDivision = typeof COLLEGE_DIVISIONS[number];
 
 /** Heading used for colleges that have no division set yet. */
 export const COLLEGE_DIVISION_UNASSIGNED = 'Unassigned';
-
-/**
- * Group colleges into division sections in `COLLEGE_DIVISIONS` order,
- * with any unassigned (or unrecognised) division collected last under
- * `COLLEGE_DIVISION_UNASSIGNED`. Empty sections are omitted, so a list
- * with no NJCAA schools simply doesn't render those headings.
- */
-export function groupCollegesByDivision(
-  colleges: College[],
-): { division: string; colleges: College[] }[] {
-  const buckets = new Map<string, College[]>();
-  for (const c of colleges) {
-    const key = (c.division && (COLLEGE_DIVISIONS as readonly string[]).includes(c.division))
-      ? c.division
-      : COLLEGE_DIVISION_UNASSIGNED;
-    const bucket = buckets.get(key);
-    if (bucket) bucket.push(c);
-    else buckets.set(key, [c]);
-  }
-  const ordered = [...COLLEGE_DIVISIONS, COLLEGE_DIVISION_UNASSIGNED];
-  return ordered
-    .filter(d => (buckets.get(d)?.length ?? 0) > 0)
-    .map(d => ({
-      division: d,
-      colleges: (buckets.get(d) ?? []).slice().sort((a, b) => a.name.localeCompare(b.name)),
-    }));
-}
 
 /* ── Lifting Dashboard (VALD ForceDecks / DynaMo / SmartSpeed + typed results) ── */
 

@@ -350,6 +350,12 @@ model HighSchool {
   name       String   @unique
   logoUrl    String?
   websiteUrl String?
+  /// Athletic conference; the list and the High School drop-down group by
+  /// it. A few schools are listed in two (conference2). Optional so the
+  /// columns add cleanly with `db push`.
+  conference  String?
+  conference2 String?
+  city        String?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 }
@@ -364,6 +370,16 @@ model College {
   // pre-existing school keeps working while unassigned; the UI groups
   // those under "Unassigned" until a division is picked.
   division   String?
+  /// From the national NCAA list (Settings -> Colleges -> "Add NCAA
+  /// colleges"): athletic conference (the baseball one where it differs),
+  /// city / state, a short name the search also matches ("LSU"), and
+  /// whether the school has a baseball team. All optional so the columns
+  /// add cleanly with `db push`; a coach-added school can leave them empty.
+  conference String?
+  city       String?
+  state      String?
+  shortName  String?
+  baseball   Boolean?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 }

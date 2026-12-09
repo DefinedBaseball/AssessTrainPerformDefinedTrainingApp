@@ -1,0 +1,172 @@
+/* High School search + drop-down. The box itself takes the page's own input
+   class (passed in), so it matches each form; only the extras live here. */
+
+.wrap {
+  position: relative;
+  min-width: 0;
+}
+.wrap > input {
+  width: 100%;
+}
+
+.inputLogo {
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-secondary, #a4adb3);
+  cursor: pointer;
+}
+.toggle:hover:not(:disabled) {
+  color: var(--text-bright, #fff);
+}
+.toggle svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The list lives on <body> (portal) with fixed coordinates from the box. */
+.list {
+  position: fixed;
+  z-index: 10050;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  background: var(--surface-bright, var(--surface-solid, #14161c));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.2));
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  padding: 4px 0 6px;
+  color: var(--text, #f1f4f6);
+  font-size: 14px;
+  text-align: left;
+}
+:global(html[data-theme='light']) .list {
+  background: #fff;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18);
+}
+
+.heading {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 6px;
+  background: inherit;
+  background-color: var(--surface-bright, var(--surface-solid, #14161c));
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-bright, #fff);
+}
+:global(html[data-theme='light']) .heading {
+  background-color: #f4f5f7;
+}
+.headLogo,
+.headLogoBlank {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+.count {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--text-muted, #6e767d);
+  letter-spacing: 0;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  cursor: pointer;
+  min-height: 38px;
+  /* Keyboard / search highlight scrolls into view below the sticky
+     conference heading, not under it. */
+  scroll-margin-top: 40px;
+}
+.itemActive {
+  background: rgba(46, 184, 114, 0.14);
+}
+.itemOn .name {
+  font-weight: 700;
+  color: #2eb872;
+}
+.logo,
+.logoBlank {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.logoBlank {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px dashed var(--border, rgba(255, 255, 255, 0.2));
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-muted, #6e767d);
+}
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.city {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted, #6e767d);
+}
+.custom {
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  margin-top: 4px;
+  color: var(--text-secondary, #a4adb3);
+  font-style: italic;
+}
+.empty {
+  padding: 12px;
+  color: var(--text-muted, #6e767d);
+}
+
+/* A few school / conference logos are black (Cincinnati, Iowa, Shakopee...)
+   and vanish on the dark list: a faint light edge keeps them visible. Light
+   theme needs none. (The College drop-down uses these classes too.) */
+:global(html:not([data-theme='light'])) .logo,
+:global(html:not([data-theme='light'])) .headLogo,
+:global(html:not([data-theme='light'])) .inputLogo {
+  filter: drop-shadow(0 0 0.5px rgba(255, 255, 255, 0.7)) drop-shadow(0 0 1px rgba(255, 255, 255, 0.35));
+}

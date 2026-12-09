@@ -33,6 +33,10 @@ import { parseDeviceDate, zoneOffsetMin } from '../src/modules/uploads/parsers/w
 import { hitTraxDateToMs, isoWithOffset, parseHitTraxCsv, matchCapture, athleteCsv, selectionAt } from '../src/modules/hittrax/hittrax-match';
 import { addFileToHitTraxSlot, sessionLabel, cleanPitch } from '../src/modules/hittrax/hittrax.service';
 import { createHmac } from 'crypto';
+import { schoolKey } from '../src/modules/high-schools/high-schools.service';
+import { MN_HIGH_SCHOOLS } from '../src/modules/high-schools/mn-high-schools.data';
+import { collegeKey } from '../src/modules/colleges/colleges.service';
+import { NCAA_COLLEGES } from '../src/modules/colleges/ncaa-colleges.data';
 import { defaultLiftingConfig, validateLiftingConfig, validateMetrics, LIFTING_CATALOG, mergeCatalog, humanizeMetricKey, humanizeTestCode, validatePlayerIds } from '../src/modules/lifting/lifting-catalog';
 
 interface TestResult {
@@ -1181,6 +1185,74 @@ async function leaderboardTests() {
   });
 }
 
+// ─── High schools: spelling key + Minnesota list ────────────────
+async function highSchoolTests() {
+  await test('schoolKey: High School / HS / case / Saint / Area all match', () => {
+    assertEqual(schoolKey('Rockford High School'), 'rockford', 'High School');
+    assertEqual(schoolKey('Rockford HS'), 'rockford', 'HS');
+    assertEqual(schoolKey('  rockford '), 'rockford', 'case + spaces');
+    assertEqual(schoolKey('Saint Thomas Academy'), schoolKey('St. Thomas Academy'), 'Saint = St.');
+    assertEqual(schoolKey('Blue Earth'), schoolKey('Blue Earth Area'), 'Area');
+    assertEqual(schoolKey('St. Paul Highland Park Sr. HS'), 'st paul highland park', 'Sr. HS');
+    assertEqual(schoolKey('Hill-Murray'), 'hill murray', 'hyphen');
+  });
+  await test('schoolKey keeps different schools apart', () => {
+    assert(schoolKey('Lakeview') !== schoolKey('Lakeview Christian'), 'Lakeview vs Lakeview Christian');
+    assert(schoolKey('Mankato East') !== schoolKey('Mankato West'), 'East vs West');
+    assert(schoolKey('Areal') === 'areal', 'a word ending in -area is not cut');
+  });
+  await test('Minnesota list: names and spelling keys are unique', () => {
+    assert(MN_HIGH_SCHOOLS.length >= 400, `expected 400+ schools, got ${MN_HIGH_SCHOOLS.length}`);
+    const names = new Set(MN_HIGH_SCHOOLS.map((s) => s.name));
+    assertEqual(names.size, MN_HIGH_SCHOOLS.length, 'duplicate name');
+    const keys = new Map<string, string>();
+    for (const s of MN_HIGH_SCHOOLS) {
+      const k = schoolKey(s.name);
+      assert(!keys.has(k), `"${s.name}" and "${keys.get(k)}" share the key "${k}"`);
+      keys.set(k, s.name);
+    }
+  });
+  await test('Minnesota list: conferences where certain; logos are local icons', () => {
+    /* The MSHSL schools GoBound misses come without a conference (only
+       MSHSL names one); everyone else has one. */
+    const withConf = MN_HIGH_SCHOOLS.filter((s) => s.conference).length;
+    assert(withConf >= 400, `expected 400+ schools with a conference, got ${withConf}`);
+    for (const s of MN_HIGH_SCHOOLS) {
+      if (!s.conference) assert(!s.conference2, `${s.name} has a second conference but no first`);
+      assert(s.conference2 !== s.conference || !s.conference, `${s.name} lists one conference twice`);
+      assert(!s.logoUrl || /^\/hs-logos\/[a-z0-9-]+\.webp$/.test(s.logoUrl), `${s.name} logo ${s.logoUrl}`);
+    }
+  });
+}
+
+// ─── Colleges: spelling key + the national NCAA list ────────────
+async function collegeTests() {
+  await test('collegeKey: Saint / St. / The / (State) / punctuation match', () => {
+    assertEqual(collegeKey('Saint Mary\'s University of Minnesota'), collegeKey('St. Mary\'s University of Minnesota'), 'Saint = St.');
+    assertEqual(collegeKey('The College of St. Scholastica'), collegeKey('College of St. Scholastica'), 'leading The');
+    assertEqual(collegeKey('Bethel University (Minnesota)'), collegeKey('Bethel University'), 'state note');
+    assertEqual(collegeKey('University of Northwestern-St. Paul'), collegeKey('University of Northwestern - St. Paul'), 'hyphen');
+    assert(collegeKey('Concordia College') !== collegeKey('Concordia University'), 'College vs University');
+    assert(collegeKey('Minnesota State University, Mankato') !== collegeKey('Minnesota State University Moorhead'), 'campuses');
+  });
+  await test('NCAA list: D1/D2/D3, unique names, conference + state on every school', () => {
+    assert(NCAA_COLLEGES.length > 1000, `expected 1000+ schools, got ${NCAA_COLLEGES.length}`);
+    const names = new Set(NCAA_COLLEGES.map((s) => s.name));
+    assertEqual(names.size, NCAA_COLLEGES.length, 'duplicate name');
+    for (const s of NCAA_COLLEGES) {
+      assert(['NCAA D1', 'NCAA D2', 'NCAA D3'].includes(s.division), `${s.name} division ${s.division}`);
+      assert(!!s.conference && !!s.state, `${s.name} missing conference / state`);
+      assert(!s.logoUrl || /^\/college-logos\/[a-z0-9-]+\.webp$/.test(s.logoUrl), `${s.name} logo ${s.logoUrl}`);
+    }
+    const byName = new Map(NCAA_COLLEGES.map((s) => [s.name, s]));
+    assertEqual(byName.get('University of Minnesota, Twin Cities')?.conference, 'Big Ten Conference', 'Gophers');
+    assertEqual(byName.get('Dallas Baptist University')?.division, 'NCAA D1', 'DBU is D1 for baseball');
+    /* A coach's "University of Minnesota" must match the Gophers, not be added twice. */
+    const gophers = NCAA_COLLEGES.filter((s) => [s.name, ...(s.aka ?? [])].some((n) => collegeKey(n) === collegeKey('University of Minnesota')));
+    assertEqual(gophers.map((s) => s.name).join(), 'University of Minnesota, Twin Cities', 'University of Minnesota alias');
+  });
+}
+
 async function run() {
   console.log('Running API unit tests...\n');
 
@@ -1203,6 +1275,8 @@ async function run() {
   await presignCapTests();
   await leaderboardTests();
   await academyPercentileTests();
+  await highSchoolTests();
+  await collegeTests();
 
   console.log('\n' + '='.repeat(60));
   for (const r of results) {

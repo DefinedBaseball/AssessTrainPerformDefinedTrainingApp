@@ -19,6 +19,7 @@ import { useState } from 'react';
 import * as api from '@/lib/api';
 import { useAcademy, AcademyContactLine } from '@/lib/academy';
 import { DobPicker } from '@/components/DobPicker';
+import { HighSchoolPicker, usePublicHighSchools } from '@/components/HighSchoolPicker';
 import rs from '../register/page.module.css';
 import styles from './page.module.css';
 
@@ -37,6 +38,7 @@ export default function InquiryPage() {
   const [positions, setPositions] = useState<string[]>([]);
   const [gradYear, setGradYear] = useState('');
   const [highSchool, setHighSchool] = useState('');
+  const highSchoolList = usePublicHighSchools();
   const [clubTeam, setClubTeam] = useState('');
   const [trainingHistory, setTrainingHistory] = useState('');
   const [trainingAvailability, setTrainingAvailability] = useState('');
@@ -212,7 +214,7 @@ export default function InquiryPage() {
               <div className={rs.row2}>
                 <div className={rs.fieldGroup}>
                   <label className={rs.label}>High School</label>
-                  <input type="text" value={highSchool} onChange={(e) => setHighSchool(e.target.value)} placeholder="School name" />
+                  <HighSchoolPicker value={highSchool} onChange={setHighSchool} schools={highSchoolList} placeholder="Search or type a school" />
                 </div>
                 <div className={rs.fieldGroup}>
                   <label className={rs.label}>Club Team</label>
