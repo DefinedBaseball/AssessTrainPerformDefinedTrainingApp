@@ -29,6 +29,7 @@ import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
 import { HighSchoolPicker } from '@/components/HighSchoolPicker';
 import { CollegePicker } from '@/components/CollegePicker';
+import { ClubTeamPicker } from '@/components/ClubTeamPicker';
 import { DobPicker } from '@/components/DobPicker';
 import { ATHLETE_TYPES } from '@/lib/athlete-types';
 import { normalizePositionsForSave } from '../../athletes/[id]/helpers';
@@ -112,10 +113,12 @@ export default function NewPlayerPage() {
   /* Suggestions for the High School box (Settings -> Teams & Colleges). */
   const [highSchoolList, setHighSchoolList] = useState<api.HighSchool[]>([]);
   const [collegeList, setCollegeList] = useState<api.College[]>([]);
+  const [clubTeamList, setClubTeamList] = useState<api.ClubTeam[]>([]);
   useEffect(() => {
     if (!isCoach) return;
     api.getHighSchools().then(setHighSchoolList).catch(() => {});
     api.getCollegesCached().then(setCollegeList).catch(() => {});
+    api.getClubTeams().then(setClubTeamList).catch(() => {});
   }, [isCoach]);
 
   const togglePosition = (pos: string) => {
@@ -364,7 +367,7 @@ export default function NewPlayerPage() {
           </div>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>Club Team</label>
-            <input type="text" value={clubTeam} onChange={e => setClubTeam(e.target.value)} placeholder="Club name" />
+            <ClubTeamPicker value={clubTeam} onChange={setClubTeam} teams={clubTeamList} />
           </div>
           <div className={styles.fieldGroup}>
             <label className={styles.label}>College</label>

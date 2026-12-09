@@ -6,6 +6,7 @@ import { useState, useRef, useEffect } from 'react';
 import * as api from '@/lib/api';
 import { HighSchoolPicker } from '@/components/HighSchoolPicker';
 import { CollegePicker } from '@/components/CollegePicker';
+import { ClubTeamPicker } from '@/components/ClubTeamPicker';
 import type { Player } from '@/lib/api';
 import { parseAtBatXlsx } from '@/lib/atbat-parser';
 import { parsePopTimeCsv, mergeTypedWithCsv } from '@/lib/pop-time-csv';
@@ -448,8 +449,6 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
     })();
   }, []);
 
-  const SELECT_ADD_NEW = '__add_new__';
-
   async function createClub() {
     if (!clubDraft || !clubDraft.name.trim()) return;
     setClubSaving(true);
@@ -657,26 +656,20 @@ function SummaryForm({ data, setData, player }: { data: SummaryData; setData: (d
           </div>
           <div className={rs.summaryField}>
             <label className={rs.summaryLabel}>Club Team</label>
-            <select
-              className={rs.summarySelect}
-              value={data.clubTeam && clubTeams.some(c => c.name === data.clubTeam) ? data.clubTeam : (data.clubTeam ? '' : '')}
-              onChange={(e) => {
-                if (e.target.value === SELECT_ADD_NEW) {
-                  setClubDraft({ name: '', logoUrl: '', websiteUrl: '' });
-                } else {
-                  update({ clubTeam: e.target.value });
-                }
-              }}
-            >
-              <option value="">None</option>
-              {clubTeams.map((c) => (
-                <option key={c.id} value={c.name}>{c.name}</option>
-              ))}
-              <option value={SELECT_ADD_NEW}>+ Add new club team…</option>
-            </select>
-            {data.clubTeam && !clubTeams.some(c => c.name === data.clubTeam) && (
+            {/* Settings -> Teams & Colleges -> Club Teams, with logos; any text still works. */}
+            <ClubTeamPicker
+              value={data.clubTeam}
+              onChange={(name) => update({ clubTeam: name })}
+              teams={clubTeams}
+              onAddNew={() => setClubDraft({
+                name: data.clubTeam && !clubTeams.some(c => c.name === data.clubTeam) ? data.clubTeam : '',
+                logoUrl: '', websiteUrl: '',
+              })}
+              inputClassName={rs.summaryInput}
+            />
+            {data.clubTeam && !clubDraft && !clubTeams.some(c => c.name === data.clubTeam) && (
               <div style={{ fontSize: rem(11), color: 'var(--muted)', marginTop: 4 }}>
-                Legacy value "{data.clubTeam}" — pick from the list to normalize.
+                Not on the club team list.
               </div>
             )}
             {clubDraft && (
