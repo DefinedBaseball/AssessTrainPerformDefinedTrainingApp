@@ -496,3 +496,64 @@
 .dialogTitle { margin: 0 0 8px; font-size: 18px; font-weight: 800; }
 .dialogText { margin: 0 0 16px; font-size: 14px; line-height: 1.5; color: var(--text-secondary); }
 .dialogActions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* ── Swing videos ── */
+.clipDialog { width: min(920px, 96vw); }
+.clipVideo {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  background: #000;
+}
+.playBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(46, 184, 114, 0.5);
+  background: rgba(46, 184, 114, 0.1);
+  color: #2eb872;
+  cursor: pointer;
+}
+.playBtn:hover { background: rgba(46, 184, 114, 0.22); }
+.playBtn svg { width: 11px; height: 11px; fill: currentColor; }
+.reelState { font-size: 12px; color: var(--text-muted); }
+.reelFailed { color: #e5484d; }
+
+/* Save choices */
+.choiceList { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
+.choiceBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.choiceBtn:hover:not(:disabled) { border-color: rgba(46, 184, 114, 0.7); background: rgba(46, 184, 114, 0.07); }
+.choiceBtn:disabled { opacity: 0.5; cursor: default; }
+.choiceMain { border-color: rgba(46, 184, 114, 0.6); }
+.choiceTitle { font-size: 15px; font-weight: 800; }
+.choiceSub { font-size: 12.5px; opacity: 0.75; }
+
+/* Select Save picker */
+.pickerDialog {
+  width: min(1040px, 96vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+}
+.pickerBody { flex: 1; min-height: 0; overflow: auto; }
+.pickBlock { padding: 12px 0; border-top: 1px solid rgba(127, 127, 127, 0.25); }
+.pickName { font-size: 15px; }
+.rowPicked td { background: rgba(46, 184, 114, 0.08); }

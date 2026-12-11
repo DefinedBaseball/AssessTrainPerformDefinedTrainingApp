@@ -7,9 +7,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import * as api from '@/lib/api';
-import type { HitTraxCapture, HitTraxReview, Player } from '@/lib/api';
+import type { HitTraxCapture, HitTraxReview, HitTraxReviewRow, HitTraxSavedAthlete, Player } from '@/lib/api';
+import { VIDEO_ATTACHED_EVENT, useUploadQueue, type NewUploadJob } from '@/lib/upload-queue';
 import theme from '../dashTheme.module.css';
 import { playerName } from './AthletePicker';
+import {
+  SaveChoiceDialog, SwingClipPlayer, SwingPicker, SwingVideosPanel, buildReel, reelRows, reelTitle, skippedNote, useSwingVideos,
+} from './SwingVideos';
 import { ConfirmDialog, fmtTime, fmtWhen } from './ui';
 import styles from './hittrax.module.css';
 
@@ -46,6 +50,26 @@ export function ReviewView({
 
   const saved = capture.status === 'SAVED';
   const priorSaved = capture.result?.saved ?? [];
+
+  /* HitTrax's own swing clips (read-only from its folder) + each athlete's swing video. */
+  const videos = useSwingVideos(review?.rows ?? null, capture.tzOffsetMin, !saved);
+  const [playing, setPlaying] = useState<number | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [reelNote, setReelNote] = useState<string | null>(null);
+  const { enqueue, jobs: uploadJobs, retry: retryUpload } = useUploadQueue();
+  /* Reels sent from this page (player → title) and the ones that landed. The
+     queue drops a finished job after a moment, so remember the result here. */
+  const [reelsSent, setReelsSent] = useState<Record<string, { title: string; reportId: string }>>({});
+  const [reelsDone, setReelsDone] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const onAttached = (e: Event) => {
+      const d = (e as CustomEvent<{ playerId?: string; reportId?: string }>).detail;
+      if (d?.playerId && d.reportId) setReelsDone((s) => new Set(s).add(`${d.playerId}|${d.reportId}`));
+    };
+    window.addEventListener(VIDEO_ATTACHED_EVENT, onAttached);
+    return () => window.removeEventListener(VIDEO_ATTACHED_EVENT, onAttached);
+  }, []);
+  const hasVideo = videos.state === 'ready' && videos.clips.size > 0;
 
   useEffect(() => {
     if (saved) return;
@@ -143,20 +167,71 @@ export function ReviewView({
   }, [review, picks]);
   const unassigned = review ? review.rows.filter((r) => !picks[r.n]).length : 0;
 
-  const save = async () => {
+  /* Quick Save: each athlete's top 5 exit velo with the current picks.
+     Athletes saved by an earlier Save that stopped part-way are left out —
+     their video was made then, and save() never makes one twice. */
+  const savedBefore = capture.result?.saved;
+  const quickPlan = useMemo(() => {
+    const m = review && hasVideo ? reelRows(review.rows, picks, videos.clips) : new Map<string, HitTraxReviewRow[]>();
+    for (const s of savedBefore ?? []) m.delete(s.playerId);
+    return m;
+  }, [review, hasVideo, picks, videos.clips, savedBefore]);
+
+  /* Build the reels for athletes this Save just saved and hand them to the
+     background upload queue (it attaches each to the athlete's report). */
+  const queueReels = async (athletes: HitTraxSavedAthlete[], plan: Map<string, HitTraxReviewRow[]>, picked: boolean) => {
+    const out: NewUploadJob[] = [];
+    const notes: string[] = [];
+    for (const s of athletes) {
+      const list = plan.get(s.playerId);
+      if (!list?.length) continue;
+      const who = s.name || names[s.playerId] || 'Athlete';
+      try {
+        const built = await buildReel(list, videos.clips, (k) => reelTitle(k, capture.startedAt, picked));
+        out.push({ file: built.file, playerId: s.playerId, title: built.title, category: 'HITTING', section: 'swing', reportId: s.reportId });
+        if (built.skipped.length) notes.push(`${who}: ${skippedNote(built.skipped)}`);
+      } catch (e) {
+        notes.push(`${who}: no video — ${(e as Error).message || e}`);
+      }
+    }
+    if (out.length) {
+      setReelsSent((sent) => ({ ...sent, ...Object.fromEntries(out.map((j) => [j.playerId, { title: j.title, reportId: j.reportId }])) }));
+      enqueue(out);
+    }
+    setReelNote(notes.length ? `Video notes — ${notes.join(' · ')}.` : null);
+  };
+
+  /* Save the rows, then build + upload each athlete's video from `plan`
+     (Quick Save = top 5, Select Save = the coach's picks, empty = no videos). */
+  const save = async (plan: Map<string, HitTraxReviewRow[]>, picked = false) => {
     if (!review) return;
     setWorking(true);
     setError(null);
+    /* Athletes saved before this Save, plus any whose video this Save has
+       already queued — never queue an athlete's video twice. */
+    const done = new Set(priorSaved.map((s) => s.playerId));
+    const queue = async (athletes: HitTraxSavedAthlete[]) => {
+      const fresh = athletes.filter((s) => !done.has(s.playerId));
+      fresh.forEach((s) => done.add(s.playerId));
+      if (fresh.length) await queueReels(fresh, plan, picked);
+    };
     try {
-      await api.saveHitTraxCapture(id, review.rows.map((r) => ({ n: r.n, playerId: picks[r.n] ?? null })));
+      const res = await api.saveHitTraxCapture(id, review.rows.map((r) => ({ n: r.n, playerId: picks[r.n] ?? null })));
+      await queue(res.saved);
       onChange(await api.getHitTraxCapture(id));
     } catch (e) {
       setError((e as Error).message || 'Saving failed.');
-      // The server keeps whatever was saved; refresh to show it.
-      api.getHitTraxCapture(id).then(onChange).catch(() => undefined);
+      // The server keeps whatever was saved; refresh to show it (and make those athletes' videos).
+      api.getHitTraxCapture(id)
+        .then(async (c) => {
+          await queue(c.result?.saved ?? []);
+          onChange(c);
+        })
+        .catch(() => undefined);
     } finally {
       setWorking(false);
       setConfirm(null);
+      setPicking(false);
     }
   };
 
@@ -178,6 +253,7 @@ export function ReviewView({
   };
 
   /* ── Saved ── */
+  const reelJobs = uploadJobs.filter((j) => j.title.startsWith('HitTrax ') && priorSaved.some((s) => s.reportId === j.reportId));
   if (saved) {
     return (
       <div className={theme.stack}>
@@ -188,15 +264,39 @@ export function ReviewView({
             session — pick it under <strong>Session</strong> in the report&apos;s date menu.
           </p>
           <div className={styles.savedList}>
-            {priorSaved.map((s) => (
-              <div key={s.playerId}>
-                <Link href={`/athletes/${s.playerId}?tab=hitting`}>{s.name || names[s.playerId] || 'Athlete'}</Link>
-                <span className={styles.muted}>
-                  {' '}· {s.rows} swing{s.rows === 1 ? '' : 's'}{s.reportCreated ? ' · new “HitTrax Session” report (they had no Hitting report)' : ''}
-                </span>
-              </div>
-            ))}
+            {priorSaved.map((s) => {
+              const job = reelJobs.find((j) => j.playerId === s.playerId && j.reportId === s.reportId);
+              const sent = reelsSent[s.playerId];
+              return (
+                <div key={s.playerId}>
+                  <Link href={`/athletes/${s.playerId}?tab=hitting`}>{s.name || names[s.playerId] || 'Athlete'}</Link>
+                  <span className={styles.muted}>
+                    {' '}· {s.rows} swing{s.rows === 1 ? '' : 's'}{s.reportCreated ? ' · new “HitTrax Session” report (they had no Hitting report)' : ''}
+                  </span>
+                  {!job && sent && reelsDone.has(`${s.playerId}|${sent.reportId}`) && (
+                    <span className={styles.reelState}> · {sent.title.replace(/ — .*$/, '')} video uploaded</span>
+                  )}
+                  {job && (
+                    <span className={`${styles.reelState} ${job.status === 'error' ? styles.reelFailed : ''}`}>
+                      {' '}· {job.title.replace(/ — .*$/, '')} video{' '}
+                      {job.status === 'done' ? 'uploaded'
+                        : job.status === 'error' ? 'upload failed'
+                        : job.status === 'attaching' ? 'finishing…'
+                        : job.status === 'uploading' ? `uploading ${job.progress}%`
+                        : 'waiting to upload'}
+                      {job.status === 'error' && (
+                        <>{' '}<button type="button" className={styles.linkBtn} onClick={() => retryUpload(job.id)}>Retry</button></>
+                      )}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
           </div>
+          {reelJobs.some((j) => j.status === 'queued' || j.status === 'uploading' || j.status === 'attaching') && (
+            <div className={styles.problem}>Keep this tab open until the videos finish uploading.</div>
+          )}
+          {reelNote && <div className={styles.problem}>{reelNote}</div>}
           <div className={styles.row} style={{ marginTop: 16 }}>
             <button type="button" className="btn btn-outline" onClick={onClose}>All captures</button>
           </div>
@@ -271,6 +371,7 @@ export function ReviewView({
         )}
         {capture.status === 'SAVING' && <div className={styles.problem}>A Save is running. Refresh in a moment to see the result.</div>}
         {error && <div className={styles.errorBox}>{error}</div>}
+        {reelNote && <div className={styles.problem}>{reelNote}</div>}
       </div>
 
       {loadingReview && <p className={theme.inner} style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 36, margin: 0 }}>Matching the CSV…</p>}
@@ -315,6 +416,7 @@ export function ReviewView({
                       <th className={styles.num}>Tee</th>
                       <th>Time</th>
                       <th className={styles.num}>To check</th>
+                      {hasVideo && <th className={styles.num}>Top 5</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -327,6 +429,9 @@ export function ReviewView({
                         <td className={styles.num}>{t.tee}</td>
                         <td>{fmtTime(t.from)} – {fmtTime(t.to)}</td>
                         <td className={styles.num}>{t.warn || ''}</td>
+                        {hasVideo && (
+                          <td className={styles.num}>{(() => { const k = quickPlan.get(pid)?.length ?? 0; return k ? `${k} swing${k === 1 ? '' : 's'}` : '—'; })()}</td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -339,6 +444,8 @@ export function ReviewView({
               </div>
             )}
           </div>
+
+          <SwingVideosPanel videos={videos} rowCount={review.rows.length} />
 
           {/* Every row */}
           <div className={`${theme.bubble} ${styles.pad}`}>
@@ -374,6 +481,7 @@ export function ReviewView({
                     <th className={styles.num}>LA</th>
                     <th className={styles.num}>Dist</th>
                     <th>Result</th>
+                    {hasVideo && <th>Video</th>}
                     <th>Athlete</th>
                     <th>Matched by</th>
                   </tr>
@@ -394,6 +502,15 @@ export function ReviewView({
                         <td className={styles.num}>{r.velo > 0 ? fmt0(r.la) : '—'}</td>
                         <td className={styles.num}>{r.velo > 0 ? fmt0(r.dist) : '—'}</td>
                         <td>{r.res || (r.velo > 0 ? '' : 'No contact')}</td>
+                        {hasVideo && (
+                          <td>
+                            {videos.clips.has(r.n) && (
+                              <button type="button" className={styles.playBtn} onClick={() => setPlaying(r.n)} aria-label={`Play row ${r.n}'s video`} title="Play this swing">
+                                <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 1l7 4-7 4z" /></svg>
+                              </button>
+                            )}
+                          </td>
+                        )}
                         <td>
                           <select
                             className={`${theme.field} ${styles.athleteSelect}`}
@@ -420,21 +537,65 @@ export function ReviewView({
         </>
       )}
 
-      {confirm === 'save' && review && (
-        <ConfirmDialog
-          title={`Save to ${totals.length} athlete${totals.length === 1 ? '' : 's'}?`}
-          text={
-            <>
-              {totals.map(([pid, t]) => `${names[pid] || 'Athlete'} (${t.rows})`).join(', ')}.
-              <br />
-              Each athlete&apos;s rows go onto their most recent Hitting report as their own session.
-              {unassigned > 0 && ` ${unassigned} row${unassigned === 1 ? '' : 's'} with no athlete won’t be saved.`}
-            </>
-          }
-          confirm="Save"
+      {playing != null && review && (
+        <SwingClipPlayer
+          rows={review.rows.filter((r) => videos.clips.has(r.n))}
+          clips={videos.clips}
+          start={playing}
+          nameFor={(n) => { const pid = picks[n]; return pid ? names[pid] || 'Athlete' : 'Nobody'; }}
+          onClose={() => setPlaying(null)}
+        />
+      )}
+
+      {confirm === 'save' && review && (() => {
+        const title = `Save to ${totals.length} athlete${totals.length === 1 ? '' : 's'}?`;
+        const text = (
+          <>
+            {totals.map(([pid, t]) => `${names[pid] || 'Athlete'} (${t.rows})`).join(', ')}.
+            <br />
+            Each athlete&apos;s rows go onto their most recent Hitting report as their own session.
+            {unassigned > 0 && ` ${unassigned} row${unassigned === 1 ? '' : 's'} with no athlete won’t be saved.`}
+          </>
+        );
+        return hasVideo ? (
+          <SaveChoiceDialog
+            title={title}
+            text={text}
+            quickCount={quickPlan.size}
+            busy={working}
+            onQuick={() => void save(quickPlan)}
+            onSelect={() => { setConfirm(null); setPicking(true); }}
+            onNone={() => void save(new Map())}
+            onCancel={() => setConfirm(null)}
+          />
+        ) : (
+          <ConfirmDialog
+            title={title}
+            text={(
+              <>
+                {text}
+                {videos.state === 'scanning' && <><br /><br />Still looking for the swing videos — wait a moment to choose Quick Save or Select Save.</>}
+                {videos.state === 'allow' && <><br /><br />Swing videos are off until you press <strong>Allow</strong> under Swing videos.</>}
+              </>
+            )}
+            confirm="Save"
+            busy={working}
+            onConfirm={() => void save(new Map())}
+            onCancel={() => setConfirm(null)}
+          />
+        );
+      })()}
+      {picking && review && (
+        <SwingPicker
+          rows={review.rows}
+          picks={picks}
+          clips={videos.clips}
+          athletes={totals.map(([pid]) => pid).filter((pid) => !priorSaved.some((s) => s.playerId === pid))}
+          nameFor={(pid) => names[pid] || 'Athlete'}
+          startedAt={capture.startedAt}
           busy={working}
-          onConfirm={() => void save()}
-          onCancel={() => setConfirm(null)}
+          onBack={() => { setPicking(false); setConfirm('save'); }}
+          onSave={(plan) => void save(plan, true)}
         />
       )}
       {confirm === 'discard' && (
