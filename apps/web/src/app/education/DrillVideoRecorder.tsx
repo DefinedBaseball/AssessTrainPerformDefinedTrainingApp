@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import styles from './page.module.css';
+import { openCameraStream, isTouchCaptureDevice } from '@/lib/camera-capture';
 
 /* ══════════ DRILL VIDEO RECORDER ══════════
 
@@ -111,16 +112,24 @@ export default function DrillVideoRecorder({ onSave, onDiscard }: {
         height:    { ideal: 1080 },
         frameRate: { ideal: 60 },
       };
+      /* iPhone / iPad: the shared helper, which REQUIRES 60 fps (Safari
+         ignores an `ideal` frame rate and records at 30) while keeping
+         1080p, and defaults to the back camera. Desktops keep the plain
+         ask above (OBS / webcams). */
+      const touch = isTouchCaptureDevice();
+      const openWith = (audio: boolean) => touch
+        ? openCameraStream(requestedId || null, audio)
+        : navigator.mediaDevices.getUserMedia({ video, audio });
       let stream: MediaStream;
       try {
         /* Audio on by default — coaching cues over the demo are the
            whole point of a drill clip. */
-        stream = await navigator.mediaDevices.getUserMedia({ video, audio: true });
+        stream = await openWith(true);
       } catch (err: any) {
         /* A missing/blocked microphone shouldn't cost us the video.
            Retry without audio rather than failing the capture. */
         if (err?.name === 'NotFoundError' || err?.name === 'NotAllowedError') {
-          stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+          stream = await openWith(false);
         } else {
           throw err;
         }

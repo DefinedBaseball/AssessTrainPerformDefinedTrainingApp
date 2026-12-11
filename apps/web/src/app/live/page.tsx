@@ -33,9 +33,9 @@ interface ModeCard {
 const MODES: ModeCard[] = [
   {
     href: '/live/training',
-    label: 'Training',
+    label: 'Session Video',
     blurb:
-      'Record one clip per athlete during a focused training session. Pick a position, select the roster, then tap a player and hit Start Video. Switching players auto-saves the previous clip. Save the clips to each athlete on session end.',
+      'Record video of each athlete during a training session. Pick a position and the athletes, tap a player and hit Start Video (switching players keeps the clip). Save or discard each video during the session or at the end; saved videos go on the athlete\'s profile and their most recent report.',
     icon: (
       <svg viewBox="0 0 24 24" aria-hidden="true">
         {/* Dumbbell — same glyph the Sidebar's Training entry uses,

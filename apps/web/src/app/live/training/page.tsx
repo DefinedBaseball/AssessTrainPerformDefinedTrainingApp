@@ -33,7 +33,7 @@
    ───────────────────────────────────────────────────────────────── */
 
 import { openCameraStream, describeStream } from '@/lib/camera-capture';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
@@ -182,9 +182,16 @@ interface LocalClip {
   uploadPct?: number;
   /** Set on upload failure. */
   uploadError?: string;
+  /** The report the saved video was added to (null = profile only). */
+  attachedReportId?: string | null;
+  /** The video saved, but adding it to the report failed. */
+  attachFailed?: boolean;
 }
 
 type Step = 'setup' | 'recording' | 'save';
+
+/** A player's report, as the attach picker needs it. */
+type ReportLite = { id: string; title: string | null; createdAt: string };
 
 export default function LiveTrainingPage() {
   const { user, isCoach, isLoading } = useAuth();
@@ -232,12 +239,15 @@ export default function LiveTrainingPage() {
   const [bundleReportSel, setBundleReportSel] = useState<Record<string, string>>({});
   const [bundleCreatedReports, setBundleCreatedReports] = useState<Record<string, string>>({});
 
-  /* Cached reports per player (lazy-fetched the first time the Save
-     step opens). Filtered by the current position's `videoCategory`
-     since the picker should only offer reports of the matching type
-     (Hitting clips → Hitting reports, Pitching clips → Pitching
-     reports, etc.). */
-  const [reportsByPlayer, setReportsByPlayer] = useState<Record<string, Array<{ id: string; title: string | null; createdAt: string }>>>({});
+  /* Cached reports per player, newest first, fetched as soon as the
+     session starts. Only reports of the position's type (Hitting clips →
+     Hitting reports, etc.), keyed `${videoCategory}:${playerId}` so a
+     different position never reuses another type's list. A saved video
+     goes on the athlete's MOST RECENT matching report unless the Save
+     step picker says otherwise (the same rule as HitTrax / TrackMan). */
+  const [reportsByPlayer, setReportsByPlayer] = useState<Record<string, ReportLite[]>>({});
+  const reportsRef = useRef<Record<string, ReportLite[]>>({});
+  const reportsLoadingRef = useRef<Map<string, Promise<ReportLite[] | null>>>(new Map());
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [, setRecordStartedAt] = useState<number | null>(null);
@@ -479,9 +489,10 @@ export default function LiveTrainingPage() {
              ~5 fps stills mode, and on iOS it blows Safari's memory).
              Audio comes from the FIRST selected camera only, so the
              session has exactly one audio track. */
-          /* openCameraStream: phones / iPads ask for 1080p @ up to 60 fps
-             (their 120/240 fps modes only come at tiny sizes -- the old
-             request recorded ~480x360 pitching clips); desktop cameras
+          /* openCameraStream: phones / iPads ask for 1080p and REQUIRE 60 fps
+             (Safari ignores a soft 60 and records 30; their 120/240 fps
+             modes only come at tiny sizes -- the old request recorded
+             ~480x360 pitching clips); desktop cameras
              still try 120/240 fps; anything that opens below 720p is
              reopened asking for resolution first. */
           const wantAudio = streamsRef.current.size === 0;
@@ -894,31 +905,50 @@ export default function LiveTrainingPage() {
     setStep('save');
   };
 
-  /* Lazy-load each clip's player's reports the first time the Save
-     step opens. Dedupes by playerId so a clip list with multiple
-     bundles for the same player only fetches once. Filtered server-
-     side by `positionDef.videoCategory` so only matching-type reports
-     appear in the per-bundle picker (Hitting clips → Hitting reports,
-     Pitching clips → Pitching reports, etc.). Errors are swallowed —
-     the picker falls back to the "No report" default + "+ Create new"
-     row, which still work without an existing list. */
+  /* Fetch (once) a player's reports of this position's type, newest
+     first. Shared by the session-start prefetch below and by Save, so a
+     Save pressed before the prefetch lands waits on the same request.
+     A failed fetch caches nothing (the next call retries). */
+  const loadReports = useCallback((playerId: string): Promise<ReportLite[] | null> => {
+    if (!positionDef) return Promise.resolve(null);
+    const category = positionDef.videoCategory;
+    const key = `${category}:${playerId}`;
+    const cached = reportsRef.current[key];
+    if (cached) return Promise.resolve(cached);
+    const inFlight = reportsLoadingRef.current.get(key);
+    if (inFlight) return inFlight;
+    const req = api.getPlayerReports(playerId, category)
+      .then((rows: any[]) => {
+        const list: ReportLite[] = rows
+          .map((r) => ({ id: r.id, title: r.title ?? null, createdAt: r.createdAt }))
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        reportsRef.current = { ...reportsRef.current, [key]: list };
+        setReportsByPlayer(prev => ({ ...prev, [key]: list }));
+        return list;
+      })
+      .catch(() => null)
+      .finally(() => { reportsLoadingRef.current.delete(key); });
+    reportsLoadingRef.current.set(key, req);
+    return req;
+  }, [positionDef]);
+
+  /* Prefetch as soon as the session starts, so each recorded video can
+     show which report it will go on before the coach presses Save. */
   useEffect(() => {
-    if (step !== 'save' || !positionDef) return;
-    const playerIds = Array.from(new Set(clips.map(c => c.playerId)));
-    let cancelled = false;
-    playerIds.forEach(async (id) => {
-      if (reportsByPlayer[id]) return;
-      try {
-        const rows = await api.getPlayerReports(id, positionDef.videoCategory);
-        if (cancelled) return;
-        setReportsByPlayer(prev => ({
-          ...prev,
-          [id]: rows.map((r: any) => ({ id: r.id, title: r.title, createdAt: r.createdAt })),
-        }));
-      } catch { /* ignore — picker still works with No-report + Create-new */ }
-    });
-    return () => { cancelled = true; };
-  }, [step, clips, reportsByPlayer, positionDef]);
+    if (step === 'setup' || !positionDef) return;
+    const ids = new Set([...selectedPlayers.map(p => p.id), ...clips.map(c => c.playerId)]);
+    ids.forEach((id) => { void loadReports(id); });
+  }, [step, positionDef, selectedPlayers, clips, loadReports]);
+
+  const reportsFor = (playerId: string): ReportLite[] | undefined =>
+    positionDef ? reportsByPlayer[`${positionDef.videoCategory}:${playerId}`] : undefined;
+  /** Where a bundle's videos go: the Save-step pick, else the athlete's
+   *  most recent report of this type, else the profile only. */
+  const bundleTarget = (bundleKey: string, playerId: string): string =>
+    bundleReportSel[bundleKey] ?? reportsFor(playerId)?.[0]?.id ?? REPORT_NONE;
+  /** "Assessment 1 — 12/3/2026" (untitled: "Hitting Report — 12/3/2026"). */
+  const reportLabel = (r: ReportLite) =>
+    `${r.title?.trim() || `${positionDef?.label ?? ''} Report`} — ${new Date(r.createdAt).toLocaleDateString(undefined, tzOpt())}`;
 
   // ── Step 3: save clips ──
   const handleSaveClip = async (clientId: string) => {
@@ -966,55 +996,70 @@ export default function LiveTrainingPage() {
         videoId: video.id,
       });
 
-      /* 3) If the coach picked a report on this clip's bundle, attach
-          the freshly-uploaded video to it. Bundle-level pick keyed by
-          `bundleKey = clip.bundleId ?? clip.clientId` so every camera
-          angle from a single Start Video press lands on the SAME
-          report. When the pick is `REPORT_CREATE`, the FIRST clip in
-          the bundle spins up a new empty Report and caches its id in
-          `bundleCreatedReports`; subsequent clips in the same bundle
-          read the cache and reuse that id instead of creating one
-          report per camera angle.
+      /* 3) Add the video to a report. Default = the athlete's most recent
+          report of this position's type (fetched at session start; a
+          Save pressed before that lands waits on the same request). The
+          Save step's per-bundle picker can override it: another report,
+          "No report", or "+ Create new" (the FIRST clip of the bundle
+          creates it and caches the id in `bundleCreatedReports`, so the
+          other angles join the same report). No matching report at all →
+          profile only. Every angle of one Start Video press lands on the
+          same report.
 
-          Attachment is implemented by appending the new videoId to
-          the report's existing `videoIds` CSV string. The Save-all
-          handler is serialized below (one `await` per clip), so
-          there's no concurrent-write race within a bundle. */
+          `attachReportVideo` appends server-side under a row lock, so
+          saves finishing at the same moment can't drop each other. A
+          failed attach doesn't fail the save — the video is already on
+          the profile; the row says so. */
       const bundleKey = clip.bundleId ?? clip.clientId;
-      const sel = bundleReportSel[bundleKey] ?? REPORT_NONE;
-      if (sel !== REPORT_NONE) {
-        let reportIdToAttach: string | null = null;
-        if (sel === REPORT_CREATE) {
-          const cached = bundleCreatedReports[bundleKey];
-          if (cached) {
-            reportIdToAttach = cached;
-          } else if (user) {
-            const created = await api.createReport({
-              playerId:    player.id,
-              createdById: user.id,
-              reportType:  positionDef.videoCategory,
-              title:       `Training — ${positionDef.label} — ${new Date().toLocaleDateString(undefined, tzOpt())}`,
-              content:     '{}',
-            });
-            reportIdToAttach = created.id;
-            setBundleCreatedReports(prev => ({ ...prev, [bundleKey]: created.id }));
-          }
-        } else {
-          reportIdToAttach = sel;
+      const picked = bundleReportSel[bundleKey];
+      let reportIdToAttach: string | null = null;
+      if (picked === undefined) {
+        reportIdToAttach = (await loadReports(player.id))?.[0]?.id ?? null;
+      } else if (picked === REPORT_CREATE) {
+        const cached = bundleCreatedReports[bundleKey];
+        if (cached) {
+          reportIdToAttach = cached;
+        } else if (user) {
+          const created = await api.createReport({
+            playerId:    player.id,
+            createdById: user.id,
+            reportType:  positionDef.videoCategory,
+            title:       `Training — ${positionDef.label} — ${new Date().toLocaleDateString(undefined, tzOpt())}`,
+            content:     '{}',
+          });
+          reportIdToAttach = created.id;
+          setBundleCreatedReports(prev => ({ ...prev, [bundleKey]: created.id }));
+          /* It's now the athlete's most recent report: later videos that
+             follow the default go on it too. */
+          const key = `${positionDef.videoCategory}:${player.id}`;
+          const list = [
+            { id: created.id, title: created.title ?? null, createdAt: created.createdAt ?? new Date().toISOString() },
+            ...(reportsRef.current[key] ?? []),
+          ];
+          reportsRef.current = { ...reportsRef.current, [key]: list };
+          setReportsByPlayer(prev => ({ ...prev, [key]: list }));
         }
-        if (reportIdToAttach) {
-          try {
-            const existing = await api.getReport(reportIdToAttach);
-            const currentIds = (existing.videoIds || '').split(',').map((s: string) => s.trim()).filter(Boolean);
-            if (!currentIds.includes(video.id)) {
-              const nextIds = [...currentIds, video.id].join(',');
-              await api.updateReport(reportIdToAttach, { videoIds: nextIds });
-            }
-          } catch { /* attach failure shouldn't fail the clip save — video is already on the profile */ }
+      } else if (picked !== REPORT_NONE) {
+        reportIdToAttach = picked;
+      }
+      let attachFailed = false;
+      if (reportIdToAttach) {
+        try {
+          await api.attachReportVideo(reportIdToAttach, {
+            id: video.id,
+            name: video.title || file.name,
+            size: file.size,
+            url: video.originalUrl || undefined,
+          });
+        } catch {
+          attachFailed = true;
         }
       }
 
-      setClips(prev => prev.map(c => c.clientId === clientId ? { ...c, uploading: false, decision: 'saved', savedVideoId: video.id } : c));
+      setClips(prev => prev.map(c => c.clientId === clientId ? {
+        ...c, uploading: false, decision: 'saved', savedVideoId: video.id,
+        attachedReportId: attachFailed ? null : reportIdToAttach, attachFailed,
+      } : c));
     } catch (err: any) {
       setClips(prev => prev.map(c => c.clientId === clientId ? { ...c, uploading: false, uploadError: err?.message || 'Upload failed' } : c));
     }
@@ -1446,6 +1491,29 @@ export default function LiveTrainingPage() {
                   : 0;
                 const duration = Math.max(...bc.map(c => c.durationSec));
                 const angleNames = bc.map(c => c.cameraLabel || 'Camera').join(' · ');
+                /* Which report this video goes on (or went on). */
+                const reports = reportsFor(first.playerId);
+                const findLabel = (id: string) => {
+                  const r = reports?.find(x => x.id === id);
+                  return r ? reportLabel(r) : `${positionDef?.label ?? ''} report`;
+                };
+                const savedClip = bc.find(c => c.decision === 'saved');
+                const attachFailed = bc.some(c => c.attachFailed);
+                let reportLine: string | null = null;
+                if (allDiscarded || !positionDef) {
+                  reportLine = null;
+                } else if (savedClip && !uploading.length && !pending.length) {
+                  reportLine = savedClip.attachedReportId
+                    ? `On report: ${findLabel(savedClip.attachedReportId)}`
+                    : attachFailed ? null : 'Saved to the profile only';
+                } else {
+                  const target = bundleTarget(key, first.playerId);
+                  reportLine = target === REPORT_CREATE ? `Goes on: a new ${positionDef.label} report`
+                    : target !== REPORT_NONE ? `Goes on: ${findLabel(target)}`
+                    : bundleReportSel[key] === REPORT_NONE ? 'Goes on: the profile only'
+                    : reports ? `No ${positionDef.label} report yet — saves to the profile only`
+                    : 'Finding the latest report…';
+                }
                 return (
                   <div
                     key={key}
@@ -1471,6 +1539,10 @@ export default function LiveTrainingPage() {
                       <div className={styles.sessionClipMeta}>
                         {[first.implement, angleNames, recordedAt].filter(Boolean).join(' · ')}
                       </div>
+                      {reportLine && <div className={styles.sessionClipReport} title={reportLine}>{reportLine}</div>}
+                      {attachFailed && (
+                        <div className={styles.clipError}>Saved to the profile, but it couldn&apos;t be added to the report.</div>
+                      )}
                       {errors.length > 0 && (
                         <div className={styles.clipError}>Save failed: {errors[0].uploadError}. Try again.</div>
                       )}
@@ -1642,7 +1714,7 @@ export default function LiveTrainingPage() {
                                     disabled={!!clip.uploading}
                                     onClick={() => handleSaveClip(clip.clientId)}
                                   >
-                                    {clip.uploading ? 'Saving…' : 'Save to profile'}
+                                    {clip.uploading ? 'Saving…' : 'Save'}
                                   </button>
                                   <button
                                     type="button"
@@ -1674,8 +1746,9 @@ export default function LiveTrainingPage() {
                           "+ Create new" row spins up a fresh report
                           for this position's type. */}
                       {pendingInBundle.length > 0 && positionDef && (() => {
-                        const playerReports = reportsByPlayer[first.playerId] ?? [];
-                        const sel = bundleReportSel[bundleKey] ?? REPORT_NONE;
+                        const playerReports = reportsFor(first.playerId) ?? [];
+                        /* Defaults to the most recent report (see bundleTarget). */
+                        const sel = bundleTarget(bundleKey, first.playerId);
                         return (
                           <label className={styles.bundleAttachRow}>
                             <span className={styles.bundleAttachLabel}>Attach to:</span>
@@ -1685,9 +1758,9 @@ export default function LiveTrainingPage() {
                               onChange={(e) => setBundleReportSel(prev => ({ ...prev, [bundleKey]: e.target.value }))}
                             >
                               <option value={REPORT_NONE}>No report (save to profile only)</option>
-                              {playerReports.map(r => (
+                              {playerReports.map((r, i) => (
                                 <option key={r.id} value={r.id}>
-                                  {r.title || `${positionDef.label} Report — ${new Date(r.createdAt).toLocaleDateString(undefined, tzOpt())}`}
+                                  {reportLabel(r)}{i === 0 ? ' (most recent)' : ''}
                                 </option>
                               ))}
                               <option value={REPORT_CREATE}>+ Create new {positionDef.label} Report</option>

@@ -1418,6 +1418,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* "Goes on: <report>" — which report a saved video lands on. */
+.sessionClipReport {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sessionClipActions {
   display: flex;
   align-items: center;

@@ -70,11 +70,11 @@ const MODES: ModeCard[] = [
   },
   {
     href: '/live/training',
-    label: 'Training',
+    label: 'Session Video',
     eyebrow: 'Session Capture',
     rgb: '61,139,253',
     blurb:
-      'Record one clip per athlete during a focused training session. Pick a position, select the roster, then tap a player and hit Start Video. Switching players auto-saves the previous clip. Save the clips to each athlete on session end.',
+      'Record video of each athlete during a training session. Pick a position and the athletes, tap a player and hit Start Video (switching players keeps the clip). Save or discard each video during the session or at the end; saved videos go on the athlete\'s profile and their most recent report.',
     coachOnly: true,
     icon: (
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -154,7 +154,7 @@ export default function VideosPage() {
         icon={<IconFilm />}
         eyebrow="Film Room"
         title="Videos"
-        subtitle="Every clip on the roster, plus the Training and Live capture sessions."
+        subtitle="Every clip on the roster, plus the Session Video and Live capture sessions."
       />
 
       <div className={`${styles.grid} ${visibleModes.length === 4 ? styles.grid4 : ''}`}>

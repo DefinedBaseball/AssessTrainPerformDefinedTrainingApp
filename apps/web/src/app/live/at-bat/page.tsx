@@ -491,7 +491,7 @@ export default function LiveAtBatPage() {
              ~5 fps stills mode, and on iOS it blows Safari's memory).
              Audio comes from the FIRST selected camera only, so the
              session has exactly one audio track. */
-          /* See openCameraStream: 1080p @ <=60 on phones / iPads, 120/240
+          /* See openCameraStream: 1080p @ 60 (required) on phones / iPads, 120/240
              tried on desktop cameras, reopened if it comes up below 720p. */
           const wantAudio = streamsRef.current.size === 0;
           const stream = await openCameraStream(id, wantAudio);
