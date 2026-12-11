@@ -28,6 +28,7 @@
 import { rem } from '@/lib/rem';
 import { useMemo, useState } from 'react';
 import { Section, SectionHeader, VideoBundleCard } from '@/components/assessment';
+import aStyles from '@/components/assessment/assessment.module.css';
 import { bundleVideos } from '@/lib/video-titles';
 import type { TabProps } from '../helpers';
 
@@ -219,9 +220,8 @@ export function AllVideosLibrary({
             : 'No videos match the current filters.'}
         </div>
       ) : (
-        <div style={{
+        <div className={aStyles.videoGrid} style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
           gridAutoRows: 'max-content',
           gap: 12,
           /* No row cap on this page — coaches WANT the full library

@@ -2218,3 +2218,17 @@
   padding: 4px 0;
 }
 .tabBarSub:empty { display: none; }
+
+/* ── Profile video galleries ──
+   Every 5-across VideoBundleCard grid on the player profile (each tab's
+   Video + attached Coach Reviews, Summary videos, All Videos, Coach Review
+   library). Phones drop to 3 across so each card stays close to square
+   instead of a tall thin strip (VideoBundleCard also sizes its preview by
+   width there). Same 768px breakpoint as the cards' mobile flag. */
+.videoGrid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Videos → Library: 4 across on desktop, same 3 across on phones. */
+.libraryGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 768px) {
+  .videoGrid,
+  .libraryGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

@@ -1,0 +1,609 @@
+/* Video viewer — a dark "cinema" surface in every theme.
+   The root also re-scopes the app's colour variables to their dark values,
+   so everything rendered inside (Compare picker, per-angle control bars,
+   the stopwatch) reads dark too, even when the app is in Light theme. */
+
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+  background: rgba(3, 5, 8, 0.86);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
+  backdrop-filter: blur(14px) saturate(120%);
+  color-scheme: dark;
+
+  --text-bright: #ffffff;
+  --text: #eef1f4;
+  --text-muted: #98a1ab;
+  --border: rgba(255, 255, 255, 0.12);
+  --border-light: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --bubble-chrome-bg: rgba(255, 255, 255, 0.05);
+  --surface: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%), #151a20;
+  --border-bright: rgba(255, 255, 255, 0.32);
+  color: var(--text);
+  animation: vbmFade 160ms ease-out;
+}
+
+.panel {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 1600px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 14px;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #151a20 0%, #0d1014 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  animation: vbmRise 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Full screen (the browser's, or filling the window on iPhone). */
+.full { padding: 0; background: #07090c; }
+.full .panel {
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+.root:fullscreen { background: #07090c; }
+
+/* ── Header ── */
+.header { display: flex; align-items: center; gap: 12px; }
+.titleBlock { flex: 1; min-width: 0; }
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.catDot { width: 8px; height: 8px; border-radius: 50%; flex: none; box-shadow: 0 0 10px currentColor; }
+.title {
+  margin-top: 3px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.actions { display: flex; align-items: center; gap: 8px; flex: none; }
+
+.iconBtn {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #e9edf1;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+.iconBtn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.2); }
+.iconBtn:active { transform: scale(0.94); }
+.iconBtn svg { width: 17px; height: 17px; }
+
+.syncPill {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #cfd5db;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.syncOn { background: rgba(126, 182, 255, 0.14); border-color: rgba(126, 182, 255, 0.45); color: #d6e7ff; }
+.syncDot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+.errorBar {
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 0.8rem;
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+/* Angles the coach has hidden — click one to bring it back. */
+.hiddenStrip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hiddenLabel {
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+.hiddenChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  cursor: pointer;
+}
+.hiddenChip:hover { background: rgba(255, 255, 255, 0.12); }
+.hiddenChip svg { width: 14px; height: 14px; }
+
+/* ── Stage: the video panes ── */
+.stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+  grid-auto-rows: minmax(180px, 1fr);
+  overflow: auto;
+}
+.cell { display: flex; flex-direction: column; gap: 8px; min-height: 0; height: 100%; }
+.paneArea {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+/* The black frame takes the video's own shape, so there are no bars
+   around it — older browsers fall back to filling the area. */
+.pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #000;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+@supports (container-type: size) {
+  .pane {
+    height: auto;
+    aspect-ratio: var(--ar, 1.7778);
+    width: min(100cqw, calc(100cqh * var(--ar, 1.7778)));
+  }
+}
+.paneCompare { box-shadow: 0 0 0 1px rgba(126, 182, 255, 0.5), 0 18px 40px rgba(0, 0, 0, 0.45); }
+.video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.videoTap { cursor: pointer; }
+.noVideo {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 0.8rem;
+}
+
+.badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  max-width: calc(100% - 100px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  z-index: 2;
+}
+.badgeCompare { background: rgba(30, 64, 120, 0.6); border-color: rgba(126, 182, 255, 0.55); }
+.paneBtns { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; z-index: 3; }
+.paneBtn {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  cursor: pointer;
+}
+.paneBtn:hover { background: rgba(0, 0, 0, 0.75); }
+.paneBtn svg { width: 14px; height: 14px; }
+
+/* Big play mark while paused — the video itself is the button. */
+.bigPlay {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 68px;
+  height: 68px;
+  margin: -34px 0 0 -34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.38);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  pointer-events: none;
+  z-index: 1;
+  animation: vbmFade 160ms ease-out;
+}
+.bigPlay svg { width: 26px; height: 26px; margin-left: 3px; }
+
+/* ── Dock: scrubber + controls ── */
+.dock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.scrubRow { display: flex; align-items: center; gap: 12px; }
+.time {
+  min-width: 42px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.timeEnd { text-align: right; }
+
+.range {
+  --p: 0%;
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: none;
+}
+/* The app's global `input:focus` rule gives fields a surface background
+   and glow — the scrubber must stay a bare thin line while dragged. */
+.range:focus,
+.range:focus-visible,
+.range:active {
+  outline: none;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, #ffffff 0 var(--p), rgba(255, 255, 255, 0.18) var(--p) 100%);
+}
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.12), 0 2px 6px rgba(0, 0, 0, 0.5);
+  transition: transform 0.12s ease;
+}
+.range:hover::-webkit-slider-thumb,
+.range:active::-webkit-slider-thumb { transform: scale(1.25); }
+.range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.22), 0 2px 6px rgba(0, 0, 0, 0.5); }
+.range::-moz-range-track { height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.18); }
+.range::-moz-range-progress { height: 4px; border-radius: 999px; background: #ffffff; }
+.range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.12);
+}
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.group { display: flex; align-items: center; gap: 6px; }
+.sep { width: 1px; height: 24px; flex: none; background: rgba(255, 255, 255, 0.1); }
+.note { font-size: 0.78rem; color: var(--text-muted); }
+
+.playBtn {
+  width: 46px;
+  height: 46px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: #ffffff;
+  color: #0b0e12;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  transition: transform 0.12s ease;
+}
+.playBtn:hover { transform: scale(1.05); }
+.playBtn:active { transform: scale(0.95); }
+.playBtn svg { width: 20px; height: 20px; }
+.playIcon { margin-left: 2px; }
+
+.stepBtn {
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e9edf1;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.stepBtn:hover { background: rgba(255, 255, 255, 0.08); }
+.stepBtn svg { width: 15px; height: 15px; }
+
+/* Speed: segmented presets + a fine-tune menu. */
+.speedWrap { position: relative; display: flex; align-items: center; }
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.segBtn {
+  height: 30px;
+  min-width: 46px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.segBtn:hover { color: #ffffff; }
+.segBtn svg { width: 16px; height: 16px; }
+.segOn { background: rgba(255, 255, 255, 0.16); color: #ffffff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4); }
+.speedPop {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 5;
+  width: 250px;
+  padding: 12px 14px 10px;
+  border-radius: 14px;
+  background: #1a1f26;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+  animation: vbmRise 140ms ease-out;
+}
+.popHead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.popHead strong { font-size: 0.95rem; letter-spacing: 0; color: #ffffff; font-variant-numeric: tabular-nums; }
+.popScale { display: flex; justify-content: space-between; font-size: 0.68rem; color: var(--text-muted); }
+
+/* Coach tools: draw, record, compare. */
+.tools { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.toolBtn {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #c9d0d7;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.toolBtn:hover { background: rgba(255, 255, 255, 0.1); color: #ffffff; }
+.toolBtn svg { width: 15px; height: 15px; }
+.toolOn { background: rgba(126, 182, 255, 0.2); border-color: rgba(126, 182, 255, 0.6); color: #ffffff; }
+.swatch {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+.swatch:hover { transform: scale(1.1); }
+.swatchOn { border-color: #ffffff; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.16); }
+.textBtn {
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #fca5a5;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.textBtn:hover { background: rgba(239, 68, 68, 0.12); }
+
+.pillBtn {
+  height: 36px;
+  flex: none;
+  padding: 0 15px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.pillBtn:hover { background: rgba(255, 255, 255, 0.12); }
+.pillBtn:disabled { cursor: wait; opacity: 0.7; }
+.recDot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; flex: none; }
+.recLive { background: #dc2626; border-color: #ef4444; }
+.recLive:hover { background: #b91c1c; }
+.recLive .recDot { background: #ffffff; animation: vbmPulse 1.2s ease-in-out infinite; }
+.recSaved { background: rgba(74, 222, 128, 0.16); border-color: rgba(74, 222, 128, 0.5); color: #bbf7d0; }
+.recSaved .recDot { background: #4ade80; }
+.recError { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.45); color: #fecaca; }
+.compareOn { background: rgba(126, 182, 255, 0.18); border-color: rgba(126, 182, 255, 0.55); color: #d6e7ff; }
+.micChip {
+  height: 30px;
+  flex: none;
+  padding: 0 10px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #fecaca;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  white-space: nowrap;
+}
+.micChip svg { width: 13px; height: 13px; }
+
+/* ── Phones ── */
+@media (max-width: 640px) {
+  .root { padding: 0; }
+  .panel {
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+    gap: 10px;
+    padding: max(10px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  }
+  .title { font-size: 1rem; }
+  .actions { gap: 6px; }
+  .iconBtn { width: 36px; height: 36px; }
+  .syncPill { padding: 0 11px; }
+  .stage[data-count='2'] { grid-template-columns: minmax(0, 1fr); }
+  /* Compact dock: frame-back / Play / frame-forward centred with the
+     stopwatch just right of them, speed centred below, tools strip last. */
+  .dock { padding: 8px 12px 10px; gap: 7px; }
+  .range { height: 18px; }
+  .controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 7px 0;
+  }
+  .transport { grid-column: 2; grid-row: 1; justify-content: center; gap: 18px; }
+  .playBtn { width: 39px; height: 39px; }
+  .playBtn svg { width: 15px; height: 15px; }
+  .stepBtn { width: 29px; height: 29px; }
+  .stepBtn svg { width: 11px; height: 11px; }
+  .timerGroup { grid-column: 3; grid-row: 1; justify-self: start; min-width: 0; padding-left: 18px; }
+  .speedGroup { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
+  .speedGroup .segBtn { height: 26px; }
+  .speedPop { left: 50%; width: 250px; transform: translateX(-50%); animation-name: vbmRiseCentered; }
+  .note { grid-column: 1 / -1; text-align: center; }
+  .tools {
+    grid-column: 1 / -1;
+    min-width: 0;
+    width: 100%;
+    margin-left: 0;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .tools::-webkit-scrollbar { display: none; }
+}
+
+@keyframes vbmFade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes vbmRise { from { opacity: 0; transform: translateY(8px) scale(0.99); } to { opacity: 1; transform: none; } }
+@keyframes vbmRiseCentered { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes vbmPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .root, .panel, .speedPop, .bigPlay { animation: none; }
+}

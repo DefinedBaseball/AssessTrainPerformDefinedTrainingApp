@@ -20,15 +20,72 @@
 
 import { rem } from '@/lib/rem';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { splitVideoTitle, normalizeVideoTitle } from '@/lib/video-titles';
+import { splitVideoTitle, normalizeVideoTitle, formatCategoryLabel } from '@/lib/video-titles';
 import { VideoControlBar } from '../PlaybackSpeedControl';
 import { VideoStopwatch } from '../VideoStopwatch';
 import { VideoDrawingOverlay } from '../VideoDrawingOverlay';
-import { useTheme } from '@/lib/theme-context';
+import { getVideoCategoryColors } from '@/lib/training-colors';
+import styles from './VideoBundleModal.module.css';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
 import type { Player, Video, MlbPlayer } from '@/lib/api';
 import { tzOpt } from '@/lib/academy';
+
+/* ── Viewer constants + icons ── */
+
+/** Frame step: 1/30 s (≈ one frame of most baseball video; 60 fps clips
+ *  step two frames per press). Same as VideoControlBar. */
+const FRAME_SEC = 1 / 30;
+const SPEED_PRESETS = [1, 0.5, 0.25] as const;
+const SPEED_MIN = 0.1;
+const SPEED_MAX = 2;
+const DRAW_COLORS = ['#ef4444', '#facc15', '#7eb6ff'] as const;
+
+type FsDoc = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitFullscreenEnabled?: boolean;
+  webkitExitFullscreen?: () => Promise<void> | void;
+};
+type FsEl = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+type IosVideo = HTMLVideoElement & { webkitEnterFullscreen?: () => void };
+
+function escapeRe(x: string) {
+  return x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const svgProps = {
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 2,
+  strokeLinecap: 'round' as const,
+  strokeLinejoin: 'round' as const,
+  'aria-hidden': true,
+  focusable: false,
+};
+
+const Icon = {
+  play: <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M7 4.8v14.4a1 1 0 0 0 1.52.85l11.2-7.2a1 1 0 0 0 0-1.7L8.52 3.95A1 1 0 0 0 7 4.8z" /></svg>,
+  pause: <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="6" y="4.5" width="4.2" height="15" rx="1.3" /><rect x="13.8" y="4.5" width="4.2" height="15" rx="1.3" /></svg>,
+  stepBack: <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="4.5" y="5" width="2.6" height="14" rx="1" /><path d="M19.5 6v12a.9.9 0 0 1-1.4.75L9.6 12.75a.9.9 0 0 1 0-1.5l8.5-6A.9.9 0 0 1 19.5 6z" /></svg>,
+  stepFwd: <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><rect x="16.9" y="5" width="2.6" height="14" rx="1" /><path d="M4.5 6v12a.9.9 0 0 0 1.4.75l8.5-6a.9.9 0 0 0 0-1.5l-8.5-6A.9.9 0 0 0 4.5 6z" /></svg>,
+  download: <svg {...svgProps}><path d="M12 4v11" /><path d="m7 10.5 5 5 5-5" /><path d="M5 20h14" /></svg>,
+  expand: <svg {...svgProps}><path d="M4 9V4h5" /><path d="M20 9V4h-5" /><path d="M4 15v5h5" /><path d="M20 15v5h-5" /></svg>,
+  collapse: <svg {...svgProps}><path d="M9 4v5H4" /><path d="M15 4v5h5" /><path d="M9 20v-5H4" /><path d="M15 20v-5h5" /></svg>,
+  close: <svg {...svgProps}><path d="M6 6l12 12" /><path d="M18 6 6 18" /></svg>,
+  eye: <svg {...svgProps}><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></svg>,
+  eyeOff: <svg {...svgProps}><path d="M9.9 5.2A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.6 3.5" /><path d="M6.6 6.6A16.6 16.6 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /><path d="M3 3l18 18" /></svg>,
+  sliders: <svg {...svgProps}><path d="M4 7h10" /><path d="M18 7h2" /><circle cx="16" cy="7" r="2" /><path d="M4 17h3" /><path d="M11 17h9" /><circle cx="9" cy="17" r="2" /></svg>,
+  mic: <svg {...svgProps}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0" /><path d="M12 18v3" /></svg>,
+  compare: <svg {...svgProps} width="15" height="15"><rect x="3" y="5" width="8" height="14" rx="1.5" /><rect x="13" y="5" width="8" height="14" rx="1.5" /></svg>,
+};
+
+const DRAW_TOOLS = [
+  { key: 'circle', label: 'Circle', svg: <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="6" cy="6" r="4.2" /></svg> },
+  { key: 'line', label: 'Line', svg: <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><line x1="2" y1="10" x2="10" y2="2" /></svg> },
+  { key: 'arrow', label: 'Arrow', svg: <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><line x1="2" y1="10" x2="9" y2="3" /><polyline points="5,2 9,2 9,6" /></svg> },
+  { key: 'freehand', label: 'Freehand', svg: <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true"><path d="M2 9 Q4 5 6 6 T10 3" /></svg> },
+] as const;
 
 interface BundleVideo {
   id: string;
@@ -112,52 +169,13 @@ export function VideoBundleModal({
       document.body.appendChild(a); a.click(); a.remove();
     }
   }, [videos]);
-  /* Theme-aware chrome for the modal — the major surfaces flip
-     between the dark playback palette (default) and a light-theme
-     palette matching the rest of the app when `[data-theme="light"]`
-     is active. Video tiles themselves stay `#000` regardless of
-     theme — videos always read best on a black backdrop, and a
-     light video bg would wash out lower-luma frames.
-
-     What flips per theme:
-       • Outer modal backdrop overlay
-       • PendingClip preview backdrop overlay
-       • PendingClip preview card surface
-       • Header label text
-       • Pane surrounds (the area around each black video tile —
-         already adapts via existing tokens, only the few hardcoded
-         backdrops above need theme-conditional values) */
-  const { theme } = useTheme();
-  const isLight = theme === 'light';
-  /* Slight grey-tinted overlay in light theme so the modal sits
-     above the page but still feels native to the light palette.
-     Dark theme keeps the prior 0.88 black for high contrast. */
-  const modalBackdrop = isLight
-    ? 'rgba(174, 174, 174, 0.96)'      // --bg page-grey at 96 % alpha
-    : 'rgba(0, 0, 0, 0.88)';
-  /* PendingClip review preview — backdrop + inner card. */
-  const previewBackdrop = isLight
-    ? 'rgba(174, 174, 174, 0.96)'
-    : 'rgba(0, 0, 0, 0.86)';
-  const previewCardBg = isLight
-    ? 'var(--bubble-chrome-bg)'        // near-white Swing color
-    : 'rgba(15, 18, 22, 0.95)';
-  const previewCardTextColor = isLight ? 'var(--text)' : 'var(--text-bright)';
-  /* Bottom playback toolbar — TWO surfaces, both flip per theme:
-       • Scrubber row (the master seek bar + time readouts that
-         sits ABOVE the playback transport)
-       • Unified bottom bar (the chunky toolbar that hosts the
-         transport, draw, record, compare buttons)
-     In light theme both surfaces flip to `--bubble-chrome-bg`
-     (the same near-white Swing color the rest of the light-theme
-     interior bubbles wear) so the playback toolbar reads as part
-     of the light palette instead of a floating dark chip. */
-  const scrubberRowBg = isLight ? 'var(--bubble-chrome-bg)' : 'rgba(255, 255, 255, 0.04)';
-  const scrubberRowTextColor = isLight ? 'var(--text)' : 'var(--text-bright)';
-  const playbackBarBg = isLight ? 'var(--bubble-chrome-bg)' : 'rgba(10, 14, 20, 0.85)';
-  const playbackBarShadow = isLight
-    ? '0 2px 8px rgba(0, 0, 0, 0.10)'
-    : '0 2px 8px rgba(0, 0, 0, 0.40)';
+  /* The viewer is a dark "cinema" surface in every theme — see
+     VideoBundleModal.module.css, which also scopes the dark colour
+     variables so everything inside (Compare picker, per-angle bars,
+     the stopwatch) reads dark too. */
+  const previewBackdrop = 'rgba(0, 0, 0, 0.86)';
+  const previewCardBg = 'rgba(15, 18, 22, 0.95)';
+  const previewCardTextColor = 'var(--text-bright)';
 
   const [synced, setSynced] = useState(true);
   const [compareOn, setCompareOn] = useState(false);
@@ -275,28 +293,6 @@ export function VideoBundleModal({
   const reportsFiltered = (!reports || !targetReportType)
     ? reports
     : reports.filter((r) => (r.reportType || '').toUpperCase() === targetReportType);
-
-  /* Escape closes the modal; Space toggles play in synced mode. */
-  const handleKey = useCallback((e: KeyboardEvent) => {
-    if (e.key === 'Escape') onClose();
-    if (e.key === ' ' && synced) {
-      e.preventDefault();
-      const master = videoRefs.current[0];
-      if (!master) return;
-      if (master.paused) master.play().catch(() => undefined);
-      else master.pause();
-    }
-  }, [onClose, synced]);
-
-  useEffect(() => {
-    document.addEventListener('keydown', handleKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.removeEventListener('keydown', handleKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [handleKey]);
 
   /* Sync mode entering/exiting — pause everything on transition so
      the master controls don't fight the natives. */
@@ -867,6 +863,69 @@ export function VideoBundleModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /* ── Cinema chrome: play state, speed, full screen, keys ── */
+
+  const [playing, setPlaying] = useState(false);
+  const [rate, setRate] = useState(1);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  const speedRef = useRef<HTMLDivElement | null>(null);
+  /* Each pane's video shape (width ÷ height) so its black frame hugs the
+     video instead of leaving bars around it. Keyed by pane index or
+     'compare'. */
+  const [ratios, setRatios] = useState<Record<string, number>>({});
+  const noteRatio = (key: string, el: HTMLVideoElement) => {
+    const r = el.videoWidth && el.videoHeight ? el.videoWidth / el.videoHeight : 0;
+    if (r) setRatios((prev) => (prev[key] === r ? prev : { ...prev, [key]: r }));
+  };
+
+  /* Mirror the master video's play / speed state into the dock. */
+  useEffect(() => {
+    const m = videoRefs.current[0];
+    if (!m) return;
+    const sync = () => {
+      setPlaying(!m.paused && !m.ended);
+      setRate(m.playbackRate || 1);
+    };
+    const evs = ['play', 'pause', 'ended', 'ratechange'] as const;
+    evs.forEach((ev) => m.addEventListener(ev, sync));
+    sync();
+    return () => evs.forEach((ev) => m.removeEventListener(ev, sync));
+  }, [videos.length, synced, hiddenIdx]);
+
+  /* Close the speed menu on a click anywhere else. */
+  useEffect(() => {
+    if (!speedOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!speedRef.current?.contains(e.target as Node)) setSpeedOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [speedOpen]);
+
+  const togglePlay = useCallback(() => {
+    const m = videoRefs.current[0];
+    if (!m) return;
+    if (m.paused || m.ended) m.play().catch(() => undefined);
+    else m.pause();
+  }, []);
+
+  const stepFrame = useCallback((dir: 1 | -1) => {
+    const m = videoRefs.current[0];
+    if (!m) return;
+    if (!m.paused) m.pause();
+    const t = m.currentTime + dir * FRAME_SEC;
+    try { m.currentTime = Math.max(0, Math.min(m.duration || t, t)); } catch { /* not seekable yet */ }
+  }, []);
+
+  /* Followers pick the new rate up through the master's `ratechange`. */
+  const setSpeed = useCallback((s: number, autoplay = false) => {
+    const m = videoRefs.current[0];
+    if (!m) return;
+    m.playbackRate = s;
+    setRate(s);
+    if (autoplay && m.paused) m.play().catch(() => undefined);
+  }, []);
+
   /* Grid columns — counts only VISIBLE panes (eye-hidden ones don't
      contribute to the column math so the layout doesn't get stuck
      in 3-col when half the panes are hidden). */
@@ -879,6 +938,96 @@ export function VideoBundleModal({
     : baseCount <= 4 ? 2
     : 3;
 
+  /* Full screen: the whole viewer (videos, drawings, controls) goes full
+     screen where the browser allows it. iPhone has no element full screen,
+     so a single video opens in the phone's own full-screen player, and
+     anything else fills the window instead. */
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [nativeFull, setNativeFull] = useState(false);
+  const [pseudoFull, setPseudoFull] = useState(false);
+  const isFull = nativeFull || pseudoFull;
+
+  useEffect(() => {
+    const d = document as FsDoc;
+    const onChange = () => {
+      const on = !!(d.fullscreenElement || d.webkitFullscreenElement);
+      setNativeFull(on);
+      if (on) setPseudoFull(false);
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('webkitfullscreenchange', onChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('webkitfullscreenchange', onChange);
+    };
+  }, []);
+
+  const exitNativeFull = useCallback(async () => {
+    const d = document as FsDoc;
+    try {
+      if (d.exitFullscreen) await d.exitFullscreen();
+      else await d.webkitExitFullscreen?.();
+    } catch { /* already out */ }
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    const d = document as FsDoc;
+    if (d.fullscreenElement || d.webkitFullscreenElement) { await exitNativeFull(); return; }
+    if (pseudoFull) { setPseudoFull(false); return; }
+    const el = rootRef.current as FsEl | null;
+    if (el && (d.fullscreenEnabled || d.webkitFullscreenEnabled)) {
+      try {
+        const req = el.requestFullscreen ? el.requestFullscreen() : el.webkitRequestFullscreen?.();
+        // Some embedded browsers say yes but never go full screen — don't wait forever.
+        await Promise.race([req, new Promise((r) => setTimeout(r, 800))]);
+      } catch { /* fall back below */ }
+      if (d.fullscreenElement || d.webkitFullscreenElement) return;
+    }
+    const v = videoRefs.current[0] as IosVideo | null;
+    if (v?.webkitEnterFullscreen && baseCount === 1) {
+      try { v.webkitEnterFullscreen(); return; } catch { /* fall back below */ }
+    }
+    setPseudoFull(true);
+  }, [pseudoFull, baseCount, exitNativeFull]);
+
+  /* Esc leaves full screen first, then closes. Space plays / pauses,
+     ← / → step a frame, F toggles full screen. A recorded take waiting
+     to be saved can't be lost to a stray Esc. */
+  const handleKey = useCallback((e: KeyboardEvent) => {
+    if (pendingClip) return;
+    const d = document as FsDoc;
+    if (e.key === 'Escape') {
+      if (d.fullscreenElement || d.webkitFullscreenElement) { void exitNativeFull(); return; }
+      if (pseudoFull) { setPseudoFull(false); return; }
+      if (speedOpen) { setSpeedOpen(false); return; }
+      onClose();
+      return;
+    }
+    const t = e.target as HTMLElement | null;
+    const tag = t?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || t?.isContentEditable) return;
+    if (e.key === ' ' && synced) {
+      if (tag === 'BUTTON') return; // the focused button handles Space itself
+      e.preventDefault();
+      togglePlay();
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && synced) {
+      e.preventDefault();
+      stepFrame(e.key === 'ArrowLeft' ? -1 : 1);
+    } else if (e.key === 'f' || e.key === 'F') {
+      void toggleFullscreen();
+    }
+  }, [pendingClip, pseudoFull, speedOpen, onClose, synced, togglePlay, stepFrame, toggleFullscreen, exitNativeFull]);
+
+  useEffect(() => {
+    document.addEventListener('keydown', handleKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', handleKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [handleKey]);
+
   /* Time formatter — used by the scrubber readouts. */
   const fmtTime = (t: number) => {
     if (!Number.isFinite(t)) return '0:00';
@@ -887,1018 +1036,502 @@ export function VideoBundleModal({
     return `${m}:${s.toString().padStart(2, '0')}`;
   };
 
-  /* Hidden-pane chip style. Text hardcoded to `#ffffff` (was
-     `var(--text-bright)`) and border bumped to a brighter
-     `rgba(255,255,255,0.45)` so the chip text + outline read
-     clearly on the dim strip background regardless of theme. The
-     theme-aware token would resolve to near-black in light mode,
-     making the chip text disappear against the dark
-     `var(--border)` fill. Background stays
-     `rgba(255,255,255,0.10)` so the chips lift off the row's own
-     0.04 surface. The SVG eye icon inside picks up `currentColor`
-     and renders white too. */
-  const hiddenChipStyle: React.CSSProperties = {
-    background: 'rgba(255,255,255,0.10)',
-    border: '1px solid rgba(255,255,255,0.45)',
-    color: '#ffffff',
-    padding: '3px 8px',
-    borderRadius: 6,
-    fontSize: rem(11),
-    fontWeight: 600,
-    letterSpacing: '0.02em',
-    cursor: 'pointer',
-    fontFamily: 'inherit',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 6,
+  /* Inline white-stroke SVG eye glyph — the restore chips in the
+     Hidden strip use it. */
+  const EyeIconSvg = Icon.eye;
+
+  /* Header text: "● HITTING · DEC 11, 2026" above the title, with the
+     category dropped from the front of the title (it's in the eyebrow). */
+  const catKey = (recordingCategory || videos[0]?.category || '').toUpperCase();
+  const catLabel = formatCategoryLabel(catKey);
+  const catColor = getVideoCategoryColors(catKey).border;
+  const shownTitle = (catLabel
+    ? label.replace(new RegExp(`^${escapeRe(catLabel)}\\s*[-–—]\\s*`, 'i'), '')
+    : label) || label;
+  const dateLabel = videos[0]?.createdAt
+    ? new Date(videos[0].createdAt).toLocaleDateString(undefined, { ...tzOpt(), month: 'short', day: 'numeric', year: 'numeric' })
+    : '';
+  const eyebrow = [catLabel, dateLabel, videos.length > 1 ? `${videos.length} angles` : ''].filter(Boolean).join(' · ');
+
+  const multi = videos.length > 1 || compareOn;
+  const tap = synced && !drawingTool;
+  const pct = masterDuration > 0 ? Math.min(100, Math.max(0, (masterTime / masterDuration) * 100)) : 0;
+  const customSpeed = !SPEED_PRESETS.some((s) => Math.abs(s - rate) < 0.001);
+  const clearAllDrawings = () => {
+    for (const fn of drawingClearFnsRef.current) if (fn) fn();
+    if (compareDrawingClearFnRef.current) compareDrawingClearFnRef.current();
   };
-
-  /* Per-pane eye toggle button — top-right corner of each video.
-     Same chrome whether it's a main angle or the Compare pane.
-     Color hardcoded to `#ffffff` (was `var(--text-bright)`) so the
-     SVG icon inside reads white against the dark badge backdrop in
-     both themes; theme-aware token would resolve to near-black in
-     light mode and disappear into the dark 0.65-alpha background.
-     Slight contrast bump on the background + border too so the
-     button reads as a deliberate UI affordance rather than a faint
-     overlay. */
-  const paneEyeBtnStyle: React.CSSProperties = {
-    background: 'rgba(0,0,0,0.72)',
-    border: '1px solid rgba(255,255,255,0.45)',
-    color: '#ffffff',
-    width: 26,
-    height: 26,
-    borderRadius: 6,
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    fontSize: rem(13),
-    cursor: 'pointer',
-    fontFamily: 'inherit',
-    padding: 0,
-  };
-
-  /* Inline white-stroke SVG eye glyph — replaces the `👁` emoji which
-     OSes render with fixed color (couldn't respond to CSS `color`).
-     The SVG inherits `currentColor` so it picks up the white from
-     `paneEyeBtnStyle.color` and stays consistently bright on the
-     dark badge backdrop. 16px box (62% of the 26-px button) lands
-     visually-centered with a touch of breathing room. */
-  const EyeIconSvg = (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
-      stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-      aria-hidden="true" focusable="false">
-      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-
-  /* Record button — IDLE state flips per theme so the chip reads on
-     whatever surface it's sitting on (white bubble in light theme,
-     dark backdrop in dark theme). The active states
-     (recording-red / saved-green) stay constant since accent colors
-     work on either backdrop. */
-  const recBg =
-    recordState === 'recording' ? 'rgba(239, 68, 68, 0.22)'
-    : recordState === 'saved' ? 'rgba(74, 222, 128, 0.18)'
-    : (isLight ? 'rgba(0, 0, 0, 0.04)' : 'rgba(255,255,255,0.06)');
-  const recBorder =
-    recordState === 'recording' ? 'rgba(239, 68, 68, 0.65)'
-    : recordState === 'saved' ? 'rgba(74, 222, 128, 0.55)'
-    : (isLight ? 'rgba(0, 0, 0, 0.14)' : 'rgba(255,255,255,0.18)');
-  const recColor =
-    recordState === 'recording' ? '#fecaca'
-    : recordState === 'saved' ? '#bbf7d0'
-    : (isLight ? '#0a0d12' : '#fff');
 
   return (
     <div
+      ref={rootRef}
+      className={`${styles.root} ${isFull ? styles.full : ''}`}
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: modalBackdrop,
-        zIndex: 1100,
-        display: 'flex',
-        flexDirection: 'column',
-        padding: 24,
-      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={shownTitle || 'Video'}
     >
-      {/* Outer WHITE BUBBLE — wraps EVERYTHING inside the modal:
-          header row (title + Sync + Close), error banner, video
-          grid, AND the bottom playback toolbar. Hardcoded `#ffffff`
-          in both themes (same way the video tiles stay `#000` in
-          both) so the entire playback UI reads as one unified
-          white card lifted off the dim modal backdrop. The
-          pendingClip preview overlay still sits OUTSIDE this
-          bubble (absolute-positioned over the whole modal) so a
-          recorded take floats on top of the bubble.
-          `flex: 1` + `minHeight: 0` lets the bubble fill the
-          backdrop's available height while the video grid inside
-          scrolls if the content exceeds the viewport. */}
-      <div style={{
-        flex: 1,
-        minHeight: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 12,
-        background: '#ffffff',
-        border: '1px solid rgba(0, 0, 0, 0.10)',
-        borderRadius: 14,
-        padding: 14,
-        color: '#0a0d12',
-        boxShadow: '0 1px 2px rgba(0, 0, 0, 0.10), 0 4px 12px rgba(0, 0, 0, 0.08)',
-      }}>
-      {/* Header row — plain flex row inside the outer bubble.
-          Chrome (background / border / radius / shadow) was retired
-          here when the bubble was expanded to wrap everything;
-          the row no longer needs its own pill since it sits inside
-          the larger white surface. Sync + Close buttons keep their
-          translucent-black-on-white styles so they read against
-          the bubble fill in both themes. */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 10,
-        color: '#0a0d12',
-      }}>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{
-            fontSize: rem(11),
-            fontWeight: 700,
-            letterSpacing: '0.12em',
-            textTransform: 'uppercase',
-            opacity: 0.65,
-          }}>
-            {videos.length} angles
+      <div className={styles.panel}>
+        {/* ── Header ── */}
+        <div className={styles.header}>
+          <div className={styles.titleBlock}>
+            {eyebrow && (
+              <div className={styles.eyebrow}>
+                {catLabel && <span className={styles.catDot} style={{ background: catColor, color: catColor }} />}
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{eyebrow}</span>
+              </div>
+            )}
+            <div className={styles.title} title={label}>{shownTitle}</div>
           </div>
-          <div style={{
-            fontSize: rem(18),
-            fontWeight: 700,
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}>
-            {label}
-          </div>
-        </div>
-
-        {/* Sync toggle — sits inside the white bubble alongside the
-            title. Active (synced) state keeps the accent-blue tint;
-            inactive flips to a translucent-BLACK chip so it reads on
-            the white bg (the prior `rgba(255,255,255,0.06)` chip
-            would have disappeared into the bubble surface). */}
-        <button
-          type="button"
-          onClick={() => setSynced((v) => !v)}
-          title={synced ? 'Currently synced — click to unsync' : 'Currently unsynced — click to re-sync'}
-          style={{
-            background: synced ? 'rgba(96,165,250,0.18)' : 'rgba(0, 0, 0, 0.04)',
-            border: `1px solid ${synced ? 'rgba(96,165,250,0.55)' : 'rgba(0, 0, 0, 0.14)'}`,
-            color: synced ? '#1F5FD1' : '#0a0d12',
-            padding: '8px 14px',
-            borderRadius: 8,
-            fontSize: rem(11),
-            fontWeight: 700,
-            letterSpacing: '0.06em',
-            textTransform: 'uppercase',
-            cursor: 'pointer',
-            fontFamily: 'inherit',
-          }}
-        >
-          {synced ? '⇄ Synced' : '⇆ Unsynced'}
-        </button>
-
-        {/* Download — the in-player download entry point (the ONLY one on
-            phones, where the per-thumbnail button is hidden). Available to
-            coaches AND players; downloads the primary angle. Matches the
-            translucent-black-on-white chrome of the Close/Sync chips. */}
-        {videos[0]?.originalUrl && (
-          <button
-            type="button"
-            onClick={handleDownloadPrimary}
-            aria-label="Download video"
-            title="Download video"
-            style={{
-              width: 36, height: 36,
-              borderRadius: 10,
-              border: '1px solid rgba(0, 0, 0, 0.14)',
-              background: 'rgba(0, 0, 0, 0.04)',
-              color: '#0a0d12',
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              cursor: 'pointer',
-              padding: 0,
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M8 2.5v7" />
-              <path d="M4.5 6.5 8 10l3.5-3.5" />
-              <path d="M3 13.5h10" />
-            </svg>
-          </button>
-        )}
-
-        {/* Close affordance — also lives inside the bubble now so the
-            three header elements (title / sync / close) read as one
-            row. Same translucent-black-on-white chrome as the
-            inactive Sync chip above so the two controls match. */}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          style={{
-            width: 36, height: 36,
-            borderRadius: 10,
-            border: '1px solid rgba(0, 0, 0, 0.14)',
-            background: 'rgba(0, 0, 0, 0.04)',
-            color: '#0a0d12',
-            fontSize: rem(18),
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          ×
-        </button>
-      </div>
-
-      {/* Inline error readout. */}
-      {recordError && (
-        <div style={{
-          padding: '6px 12px',
-          marginBottom: 10,
-          borderRadius: 6,
-          fontSize: rem(12),
-          color: '#fecaca',
-          background: 'rgba(239,68,68,0.10)',
-          border: '1px solid rgba(239,68,68,0.30)',
-        }}>
-          {recordError}
-        </div>
-      )}
-
-      {/* Scrubber + master control bar relocated to a bottom toolbar
-          beneath the video grid — see the bottom-toolbar block below
-          the grid. Their position used to be above the grid; moved
-          per coach-spec so all playback controls live in one row at
-          the bottom of the modal, freeing the top edge for the
-          label + sync toggle alone. */}
-
-      {/* Hidden-pane chip strip — only renders when at least one pane
-          is eye-toggled out. Each chip restores that pane on click. */}
-      {(hiddenIdx.size > 0 || (compareOn && compareHidden)) && (
-        <div style={{
-          display: 'flex', flexWrap: 'wrap', gap: 6,
-          marginBottom: 10,
-          padding: '6px 10px',
-          background: 'rgba(255,255,255,0.04)',
-          border: '1px solid var(--border)',
-          borderRadius: 8,
-        }}>
-          <span style={{
-            fontSize: rem(10), fontWeight: 700, letterSpacing: '0.10em',
-            textTransform: 'uppercase',
-            /* Bumped 0.6 → 0.92 so the "Hidden:" eyebrow reads
-               clearly against the dim 0.04-alpha strip background.
-               Still slightly under pure white so it doesn't compete
-               with the white chip text alongside it. */
-            color: 'rgba(255,255,255,0.92)',
-            alignSelf: 'center', marginRight: 4,
-          }}>
-            Hidden:
-          </span>
-          {Array.from(hiddenIdx).sort((a, b) => a - b).map((i) => {
-            const camera = splitVideoTitle(videos[i]?.title || '').cameraLabel || `Angle ${i + 1}`;
-            return (
+          <div className={styles.actions}>
+            {/* Sync only means something with more than one video. */}
+            {multi && (
               <button
-                key={i}
                 type="button"
-                onClick={() => {
-                  setHiddenIdx((prev) => {
-                    const next = new Set(prev);
-                    next.delete(i);
-                    return next;
-                  });
-                }}
-                style={hiddenChipStyle}
-                title="Restore this angle"
+                className={`${styles.syncPill} ${synced ? styles.syncOn : ''}`}
+                onClick={() => setSynced((v) => !v)}
+                title={synced ? 'Currently synced — click to unsync' : 'Currently unsynced — click to re-sync'}
+                aria-pressed={synced}
               >
-                {EyeIconSvg} {camera}
+                <span className={styles.syncDot} />
+                {synced ? 'Synced' : 'Unsynced'}
               </button>
-            );
-          })}
-          {compareOn && compareHidden && (
+            )}
+            {/* Download — the in-player download (the only one on phones,
+                where the per-thumbnail button is hidden). Both roles. */}
+            {videos[0]?.originalUrl && (
+              <button type="button" className={styles.iconBtn} onClick={handleDownloadPrimary} aria-label="Download video" title="Download video">
+                {Icon.download}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => setCompareHidden(false)}
-              style={hiddenChipStyle}
-              title="Restore Compare pane"
+              className={styles.iconBtn}
+              onClick={() => void toggleFullscreen()}
+              aria-label={isFull ? 'Exit full screen' : 'Full screen'}
+              title={isFull ? 'Exit full screen (F)' : 'Full screen (F)'}
             >
-              {EyeIconSvg} Compare
+              {isFull ? Icon.collapse : Icon.expand}
             </button>
-          )}
+            <button type="button" className={styles.iconBtn} onClick={onClose} aria-label="Close" title="Close (Esc)">
+              {Icon.close}
+            </button>
+          </div>
         </div>
-      )}
 
-      {/* Grid of every visible angle. Hidden panes are skipped
-          (restorable via the Hidden chip strip above).
-          `gridAutoRows: minmax(200px, 1fr)` lets each row stretch
-          to fill the available modal height when there are few
-          panes — so a single-video view inflates to the full
-          screen rather than sitting at its 200 px minimum — while
-          still respecting a floor for high-count views (e.g., 9
-          angles in a 3 × 3 grid each get at least 200 px). */}
-      <div style={{
-        flex: 1,
-        display: 'grid',
-        gridTemplateColumns: `repeat(${cols}, 1fr)`,
-        gridAutoRows: 'minmax(200px, 1fr)',
-        gap: 12,
-        minHeight: 0,
-        overflow: 'auto',
-      }}>
-        {videos.map((v, i) => {
-          /* IMPORTANT: keep the <video> mounted even when hidden so
-             refs / sync continue to work and the master controls
-             still drive playback. Just hide it visually + bail on
-             rendering the chrome. */
-          if (hiddenIdx.has(i)) {
-            return (
-              <video
-                key={v.id}
-                ref={(el) => { videoRefs.current[i] = el; }}
-                src={v.originalUrl || ''}
-                playsInline
-                muted
-                style={{ display: 'none' }}
-              />
-            );
-          }
-          const camera = splitVideoTitle(v.title || '').cameraLabel || `Angle ${i + 1}`;
-          return (
-            <div
-              key={v.id}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-                minHeight: 0,
-                /* Stretch the pane column to fill its grid cell so
-                   the inner video container has a real height to
-                   expand into (otherwise it caps at minHeight: 200
-                   even when the cell is much taller). */
-                height: '100%',
-              }}
-            >
-              <div
-                style={{
-                  position: 'relative',
-                  background: '#000',
-                  borderRadius: 10,
-                  border: '1px solid var(--border)',
-                  overflow: 'hidden',
-                  /* `flex: 1` so the video container grows to fill
-                     the pane column's remaining height (after the
-                     control bar / camera badge etc. below it).
-                     Combined with the grid's `minmax(200px, 1fr)`
-                     row sizing, single-pane views now inflate to
-                     the full modal height instead of sitting at
-                     the 200 px minimum. */
-                  flex: 1,
-                  minHeight: 200,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                {v.originalUrl ? (
-                  <>
-                    <video
-                      ref={(el) => { videoRefs.current[i] = el; }}
-                      src={v.originalUrl}
-                      controls={!synced}
-                      playsInline
-                      style={{
-                        width: '100%',
-                        height: '100%',
-                        objectFit: 'contain',
-                      }}
-                    />
-                    {/* Drawing overlay — canvas + tool palette
-                        layered over each video. Tools: circle /
-                        line / arrow / freehand + colors + clear.
-                        Click-through when no tool is selected so the
-                        native player controls remain interactive.
-                        The `onCanvasReady` callback hands the host
-                        a ref to this pane's drawing canvas so the
-                        recording composite (`drawCompositeFrame`)
-                        can layer the annotations onto the captured
-                        stream pixel-for-pixel. */}
-                    <VideoDrawingOverlay
-                      videoRef={{ current: videoRefs.current[i] }}
-                      onCanvasReady={(canvas) => {
-                        drawingCanvasRefs.current[i] = canvas;
-                      }}
-                      externalTool={drawingTool}
-                      externalColor={drawingColor}
-                      hideToolbar
-                      onClearReady={(fn) => {
-                        drawingClearFnsRef.current[i] = fn;
-                      }}
-                    />
-                  </>
-                ) : (
-                  <div style={{ color: 'rgba(255,255,255,0.5)', fontSize: rem(12) }}>
-                    No video URL
-                  </div>
-                )}
-                {/* Camera label badge — top-left. Text color is
-                    hardcoded `#ffffff` (not the theme-aware
-                    `var(--text-bright)`) because the badge background
-                    is a constant dark 0.78-alpha black in both themes,
-                    so white is the always-correct foreground. The
-                    theme-aware token would resolve to near-black in
-                    light theme — invisible against the dark badge. */}
-                <div style={{
-                  position: 'absolute',
-                  top: 8, left: 8,
-                  padding: '3px 8px',
-                  borderRadius: 6,
-                  background: 'rgba(0,0,0,0.78)',
-                  border: '1px solid var(--border-light)',
-                  color: '#ffffff',
-                  fontSize: rem(10),
-                  fontWeight: 700,
-                  letterSpacing: '0.06em',
-                  textTransform: 'uppercase',
-                  pointerEvents: 'none',
-                }}>
-                  {camera}
-                </div>
-                {/* Eye toggle — top-right corner of the video pane.
-                    Click to hide this angle from the grid (restorable
-                    via the Hidden chip strip above the grid).
+        {recordError && <div className={styles.errorBar}>{recordError}</div>}
 
-                    The absolute positioning is applied INLINE here
-                    (not via the shared `paneEyeBtnStyle`) because the
-                    Compare pane reuses `paneEyeBtnStyle` inside its
-                    own already-positioned wrapper — adding
-                    position:absolute to the shared style would
-                    conflict with that wrapper's flex layout. */}
+        {/* Angles the coach has hidden — each chip brings one back. */}
+        {(hiddenIdx.size > 0 || (compareOn && compareHidden)) && (
+          <div className={styles.hiddenStrip}>
+            <span className={styles.hiddenLabel}>Hidden</span>
+            {Array.from(hiddenIdx).sort((a, b) => a - b).map((i) => {
+              const camera = splitVideoTitle(videos[i]?.title || '').cameraLabel || `Angle ${i + 1}`;
+              return (
                 <button
+                  key={i}
                   type="button"
+                  className={styles.hiddenChip}
                   onClick={() => {
                     setHiddenIdx((prev) => {
                       const next = new Set(prev);
-                      next.add(i);
+                      next.delete(i);
                       return next;
                     });
                   }}
-                  aria-label="Hide this angle"
-                  title="Hide this angle"
-                  style={{
-                    ...paneEyeBtnStyle,
-                    position: 'absolute',
-                    top: 8,
-                    right: 8,
-                    zIndex: 2,
-                  }}
+                  title="Restore this angle"
                 >
-                  {EyeIconSvg}
+                  {EyeIconSvg} {camera}
                 </button>
-              </div>
+              );
+            })}
+            {compareOn && compareHidden && (
+              <button type="button" className={styles.hiddenChip} onClick={() => setCompareHidden(false)} title="Restore Compare pane">
+                {EyeIconSvg} Compare
+              </button>
+            )}
+          </div>
+        )}
 
-              {!synced && videoRefs.current[i] && (
-                <VideoControlBar
-                  videoRef={{ current: videoRefs.current[i] }}
-                  style={{ alignSelf: 'flex-start' }}
+        {/* ── Stage: every visible angle ── */}
+        <div className={styles.stage} data-count={baseCount} style={{ '--cols': cols } as React.CSSProperties}>
+          {videos.map((v, i) => {
+            /* IMPORTANT: keep the <video> mounted even when hidden so
+               refs / sync continue to work and the master controls
+               still drive playback. */
+            if (hiddenIdx.has(i)) {
+              return (
+                <video
+                  key={v.id}
+                  ref={(el) => { videoRefs.current[i] = el; }}
+                  src={v.originalUrl || ''}
+                  playsInline
+                  muted
+                  style={{ display: 'none' }}
                 />
-              )}
-            </div>
-          );
-        })}
-
-        {/* Compare pane — picker UI when no source selected, otherwise
-            the chosen video. Eye-toggleable like the main panes. */}
-        {compareOn && !compareHidden && (
-          <div style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-            minHeight: 0,
-            height: '100%',
-          }}>
-            {compareSrc ? (
-              <>
-                <div style={{
-                  position: 'relative',
-                  background: '#000',
-                  borderRadius: 10,
-                  border: '1px solid rgba(126,182,255,0.45)',
-                  overflow: 'hidden',
-                  flex: 1,
-                  minHeight: 200,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}>
-                  <video
-                    ref={compareVideoRef}
-                    src={compareSrc.url}
-                    controls={!synced}
-                    playsInline
-                    style={{
-                      width: '100%',
-                      height: '100%',
-                      objectFit: 'contain',
-                    }}
-                  />
-                  {/* Drawing overlay on the Compare pane — same
-                      tools as the main angles. Captured into the
-                      composite via `compareDrawingCanvasRef`. */}
-                  <VideoDrawingOverlay
-                    videoRef={compareVideoRef}
-                    onCanvasReady={(canvas) => {
-                      compareDrawingCanvasRef.current = canvas;
-                    }}
-                    externalTool={drawingTool}
-                    externalColor={drawingColor}
-                    hideToolbar
-                    onClearReady={(fn) => {
-                      compareDrawingClearFnRef.current = fn;
-                    }}
-                  />
-                  <div style={{
-                    position: 'absolute',
-                    top: 8, left: 8,
-                    padding: '3px 8px',
-                    borderRadius: 6,
-                    background: 'rgba(126,182,255,0.30)',
-                    border: '1px solid rgba(126,182,255,0.55)',
-                    color: 'var(--text-bright)',
-                    fontSize: rem(10),
-                    fontWeight: 700,
-                    letterSpacing: '0.06em',
-                    textTransform: 'uppercase',
-                    pointerEvents: 'none',
-                    maxWidth: 'calc(100% - 100px)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}>
-                    {compareSrc.label}
-                  </div>
-                  {/* Top-right cluster: Change + Eye */}
-                  <div style={{
-                    position: 'absolute', top: 8, right: 8,
-                    display: 'flex', gap: 4,
-                  }}>
-                    <button
-                      type="button"
-                      onClick={() => setCompareSrc(null)}
-                      style={{
-                        ...paneEyeBtnStyle,
-                        width: 'auto',
-                        padding: '0 8px',
-                        fontSize: rem(10),
-                        letterSpacing: '0.06em',
-                        textTransform: 'uppercase',
-                      }}
-                      title="Choose a different video"
-                    >
-                      Change
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCompareHidden(true)}
-                      aria-label="Hide Compare pane"
-                      title="Hide Compare pane"
-                      style={paneEyeBtnStyle}
-                    >
-                      {EyeIconSvg}
-                    </button>
+              );
+            }
+            /* Angle label only when it tells you something: a named camera,
+               or more than one video on screen. */
+            const camera = splitVideoTitle(v.title || '').cameraLabel;
+            const badge = camera || (baseCount > 1 ? `Angle ${i + 1}` : null);
+            return (
+              <div key={v.id} className={styles.cell}>
+                <div className={styles.paneArea}>
+                  <div className={styles.pane} style={{ '--ar': ratios[String(i)] || 16 / 9 } as React.CSSProperties}>
+                    {v.originalUrl ? (
+                      <>
+                        <video
+                          ref={(el) => { videoRefs.current[i] = el; }}
+                          src={v.originalUrl}
+                          controls={!synced}
+                          playsInline
+                          className={`${styles.video} ${tap ? styles.videoTap : ''}`}
+                          onClick={tap ? togglePlay : undefined}
+                          onLoadedMetadata={(e) => noteRatio(String(i), e.currentTarget)}
+                        />
+                        {/* Drawing overlay — canvas over the video, driven by
+                            the dock's tool + colour. Click-through when no
+                            tool is picked. `onCanvasReady` hands the canvas to
+                            the recording composite. */}
+                        <VideoDrawingOverlay
+                          videoRef={{ current: videoRefs.current[i] }}
+                          onCanvasReady={(canvas) => {
+                            drawingCanvasRefs.current[i] = canvas;
+                          }}
+                          externalTool={drawingTool}
+                          externalColor={drawingColor}
+                          hideToolbar
+                          onClearReady={(fn) => {
+                            drawingClearFnsRef.current[i] = fn;
+                          }}
+                        />
+                        {tap && !playing && <span className={styles.bigPlay} aria-hidden="true">{Icon.play}</span>}
+                      </>
+                    ) : (
+                      <div className={styles.noVideo}>No video URL</div>
+                    )}
+                    {badge && <div className={styles.badge}>{badge}</div>}
+                    {baseCount > 1 && (
+                      <div className={styles.paneBtns}>
+                        <button
+                          type="button"
+                          className={styles.paneBtn}
+                          onClick={() => {
+                            setHiddenIdx((prev) => {
+                              const next = new Set(prev);
+                              next.add(i);
+                              return next;
+                            });
+                          }}
+                          aria-label="Hide this angle"
+                          title="Hide this angle"
+                        >
+                          {Icon.eyeOff}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
-                {!synced && compareVideoRef.current && (
+                {!synced && videoRefs.current[i] && (
                   <VideoControlBar
-                    videoRef={compareVideoRef}
+                    videoRef={{ current: videoRefs.current[i] }}
                     style={{ alignSelf: 'flex-start' }}
                   />
                 )}
-              </>
-            ) : (
-              <ComparePicker
-                picker={picker}
-                setPicker={setPicker}
-                athletes={filteredAthletes}
-                athletesLoading={athletesLoading}
-                athleteVideos={athleteVideos}
-                athleteVideosLoading={athleteVideosLoading}
-                mlbPlayers={mlbPlayers}
-                mlbLoading={mlbLoading}
-                onPick={(src) => setCompareSrc(src)}
-                onHide={() => setCompareHidden(true)}
-              />
-            )}
-          </div>
-        )}
-      </div>
+              </div>
+            );
+          })}
 
-      {/* ── Bottom playback toolbar ──
-          Hosts the master scrubber + master control bar (synced
-          mode) plus the Record + Compare buttons + MIC LIVE
-          indicator. Moved here from the modal header per coach
-          spec so every playback control sits in one row at the
-          bottom of the video grid, freeing the top edge for the
-          label + Sync toggle alone. Unsynced mode renders only
-          the Record / Compare row (per-pane VideoControlBars
-          beneath each video carry the playback transport). */}
-      <div style={{
-        marginTop: 12,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-      }}>
-        {/* Master scrubber — synced mode only. Wide horizontal seek
-            bar with current time / total duration readouts. Seek
-            fans out to every follower via the `seeked` event the
-            master fires on currentTime change. */}
-        {synced && videoRefs.current[0] && (
-          <div style={{
-            display: 'flex', alignItems: 'center', gap: 12,
-            padding: '8px 14px',
-            background: scrubberRowBg,
-            border: '1px solid var(--border)',
-            borderRadius: 10,
-            color: scrubberRowTextColor,
-          }}>
-            <span style={{ fontSize: rem(12), opacity: 0.8, minWidth: 44, textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-              {fmtTime(masterTime)}
-            </span>
-            <input
-              type="range"
-              min={0}
-              /* Scrubber stays interactive even while the video's
-                 duration is still loading (some sources — streamed
-                 WebM, partially-buffered uploads — never report a
-                 finite `duration` until after first play). Falls
-                 back to a 60 s range when unknown so the user can
-                 click without seeing a stuck "wait" cursor; the
-                 actual seek will clamp to whatever range the
-                 browser eventually exposes. */
-              max={masterDuration > 0 ? masterDuration : 60}
-              step={0.05}
-              value={masterDuration > 0
-                ? Math.min(Math.max(masterTime, 0), masterDuration)
-                : Math.min(Math.max(masterTime, 0), 60)}
-              onPointerDown={() => { scrubbingRef.current = true; }}
-              onPointerUp={() => { scrubbingRef.current = false; }}
-              onBlur={() => { scrubbingRef.current = false; }}
-              onInput={(e) => {
-                const t = Number((e.target as HTMLInputElement).value);
-                setMasterTime(t);
-                const master = videoRefs.current[0];
-                if (master) {
-                  try { master.currentTime = t; } catch { /* ignore */ }
-                }
-              }}
-              onChange={(e) => {
-                scrubbingRef.current = false;
-                const t = Number((e.target as HTMLInputElement).value);
-                setMasterTime(t);
-                const master = videoRefs.current[0];
-                if (master) {
-                  try { master.currentTime = t; } catch { /* ignore */ }
-                }
-              }}
-              aria-label="Playback position"
-              style={{
-                flex: 1,
-                accentColor: '#60A5FA',
-                /* Always pointer — the wait-cursor on duration-unknown
-                   state was producing a "spinny wheel" hover that
-                   made the scrubber feel broken even when the video
-                   was playing fine. */
-                cursor: 'pointer',
-                height: 16,
-              }}
-            />
-            <span style={{ fontSize: rem(12), opacity: 0.8, minWidth: 44, fontVariantNumeric: 'tabular-nums' }}>
-              {fmtTime(masterDuration)}
-            </span>
-          </div>
-        )}
-
-        {/* Unified bottom bar — Playback / Draw / Record + Compare
-            all live inside ONE container with shared bg + border so
-            the bottom reads as a single chunky toolbar rather than
-            three separate floating chips. Group spacers (tall
-            translucent rules) divide the sections inside.
-            `justify-content: space-between` still distributes the
-            three groups across the full width; each wraps
-            internally on narrow viewports so nothing overlaps. */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 14,
-          flexWrap: 'wrap',
-          padding: '6px 12px',
-          background: playbackBarBg,
-          border: '1px solid var(--border-light)',
-          boxShadow: playbackBarShadow,
-          borderRadius: 12,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {synced && videoRefs.current[0] && (
-              <VideoControlBar
-                videoRef={{ current: videoRefs.current[0] }}
-                /* In synced mode the single master stopwatch paints its mirror
-                   timer over EVERY visible angle (and the compare pane), not
-                   just the master — so the elapsed-time readout rides along on
-                   each clip, and stays visible even if the master angle is
-                   eye-hidden. */
-                stopwatchOverlayTargets={() => {
-                  const list: (HTMLVideoElement | null)[] = [];
-                  for (let i = 0; i < videoRefs.current.length; i++) {
-                    if (hiddenIdx.has(i)) continue;
-                    list.push(videoRefs.current[i]);
-                  }
-                  if (compareOn && !compareHidden && compareVideoRef.current) {
-                    list.push(compareVideoRef.current);
-                  }
-                  return list;
-                }}
-                /* Override the bar's built-in chrome (bg / border /
-                   box-shadow) so it sits flush inside the outer
-                   unified bottom toolbar instead of looking like a
-                   floating chip-in-a-chip. */
-                style={{
-                  padding: 0,
-                  background: 'transparent',
-                  border: 'none',
-                  boxShadow: 'none',
-                }}
-              />
-            )}
-          </div>
-
-          {/* Section separator — tall vertical rule between Playback
-              and Draw groups. Only renders when the playback bar is
-              visible (synced mode) so unsynced view doesn't show a
-              dangling divider. Also coach-only: for players the Draw /
-              Record / Compare groups are gone, so this would otherwise
-              dangle after the playback bar. */}
-          {synced && videoRefs.current[0] && isCoach && (
-            <span style={{
-              width: 1,
-              alignSelf: 'stretch',
-              background: 'var(--border-strong)',
-            }} />
-          )}
-
-          {/* COACH-ONLY: the annotation (drawing) tools. Players get
-              playback (incl. speed) but no drawing — gating this toolbar
-              is sufficient since the per-pane overlay is fully controlled
-              by `drawingTool` and stays inert while it's null. The trailing
-              separator is gated with it to avoid a doubled divider. */}
-          {isCoach && (<>
-          {/* Drawing toolbar — global tool + color picker. Sits
-              between the playback bar and Record per coach spec so
-              annotation controls land in the natural visual path
-              from "control playback" → "annotate frame" → "record
-              narration". Now lives inside the unified bottom bar
-              with no own chrome — divider rules on either side
-              separate it from neighboring sections. */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            flexWrap: 'wrap',
-          }}>
-            <span style={{
-              fontSize: rem(10), fontWeight: 700, letterSpacing: '0.10em',
-              textTransform: 'uppercase', color: 'rgba(255,255,255,0.6)',
-              marginRight: 4,
-            }}>
-              Draw
-            </span>
-            {([
-              { key: 'circle',   label: 'Circle',   svg: <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="6" cy="6" r="4.2" /></svg> },
-              { key: 'line',     label: 'Line',     svg: <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><line x1="2" y1="10" x2="10" y2="2" /></svg> },
-              { key: 'arrow',    label: 'Arrow',    svg: <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><line x1="2" y1="10" x2="9" y2="3" /><polyline points="5,2 9,2 9,6" /></svg> },
-              { key: 'freehand', label: 'Freehand', svg: <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><path d="M2 9 Q4 5 6 6 T10 3" /></svg> },
-            ] as const).map((t) => {
-              const active = drawingTool === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  aria-label={t.label}
-                  title={t.label}
-                  onClick={() => setDrawingTool(active ? null : (t.key as DrawingTool))}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: 28, height: 28,
-                    borderRadius: 6,
-                    background: active ? 'rgba(126,182,255,0.20)' : 'rgba(255,255,255,0.04)',
-                    border: '1px solid ' + (active ? 'rgba(126,182,255,0.55)' : 'rgba(255,255,255,0.14)'),
-                    color: active ? 'var(--text-bright)' : 'var(--text-muted)',
-                    cursor: 'pointer',
-                    fontFamily: 'inherit',
-                    padding: 0,
-                  }}
-                >
-                  {t.svg}
-                </button>
-              );
-            })}
-
-            {/* Vertical separator before color swatches. */}
-            <span style={{ width: 1, height: 18, background: 'var(--border-strong)', alignSelf: 'center', margin: '0 4px' }} />
-
-            {(['#ef4444', '#facc15', '#7eb6ff'] as const).map((c) => {
-              const active = drawingColor === c;
-              return (
-                <button
-                  key={c}
-                  type="button"
-                  aria-label={`Color ${c}`}
-                  title={`Color ${c}`}
-                  onClick={() => setDrawingColor(c as DrawingColor)}
-                  style={{
-                    width: 22, height: 22,
-                    borderRadius: '50%',
-                    background: c,
-                    border: '2px solid ' + (active ? '#fff' : 'rgba(255,255,255,0.30)'),
-                    cursor: 'pointer',
-                    boxShadow: active ? '0 0 8px rgba(255,255,255,0.55)' : 'none',
-                    padding: 0,
-                  }}
+          {/* Compare pane — picker until a video is chosen, then that video. */}
+          {compareOn && !compareHidden && (
+            <div className={styles.cell}>
+              {compareSrc ? (
+                <>
+                  <div className={styles.paneArea}>
+                    <div className={`${styles.pane} ${styles.paneCompare}`} style={{ '--ar': ratios.compare || 16 / 9 } as React.CSSProperties}>
+                      <video
+                        ref={compareVideoRef}
+                        src={compareSrc.url}
+                        controls={!synced}
+                        playsInline
+                        className={`${styles.video} ${tap ? styles.videoTap : ''}`}
+                        onClick={tap ? togglePlay : undefined}
+                        onLoadedMetadata={(e) => noteRatio('compare', e.currentTarget)}
+                      />
+                      <VideoDrawingOverlay
+                        videoRef={compareVideoRef}
+                        onCanvasReady={(canvas) => {
+                          compareDrawingCanvasRef.current = canvas;
+                        }}
+                        externalTool={drawingTool}
+                        externalColor={drawingColor}
+                        hideToolbar
+                        onClearReady={(fn) => {
+                          compareDrawingClearFnRef.current = fn;
+                        }}
+                      />
+                      <div className={`${styles.badge} ${styles.badgeCompare}`}>{compareSrc.label}</div>
+                      <div className={styles.paneBtns}>
+                        <button type="button" className={styles.paneBtn} onClick={() => setCompareSrc(null)} title="Choose a different video">
+                          Change
+                        </button>
+                        <button type="button" className={styles.paneBtn} onClick={() => setCompareHidden(true)} aria-label="Hide Compare pane" title="Hide Compare pane">
+                          {Icon.eyeOff}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {!synced && compareVideoRef.current && (
+                    <VideoControlBar
+                      videoRef={compareVideoRef}
+                      style={{ alignSelf: 'flex-start' }}
+                    />
+                  )}
+                </>
+              ) : (
+                <ComparePicker
+                  picker={picker}
+                  setPicker={setPicker}
+                  athletes={filteredAthletes}
+                  athletesLoading={athletesLoading}
+                  athleteVideos={athleteVideos}
+                  athleteVideosLoading={athleteVideosLoading}
+                  mlbPlayers={mlbPlayers}
+                  mlbLoading={mlbLoading}
+                  onPick={(src) => setCompareSrc(src)}
+                  onHide={() => setCompareHidden(true)}
                 />
-              );
-            })}
-
-            <button
-              type="button"
-              onClick={() => {
-                for (const fn of drawingClearFnsRef.current) {
-                  if (fn) fn();
-                }
-                if (compareDrawingClearFnRef.current) compareDrawingClearFnRef.current();
-              }}
-              title="Clear all annotations across every pane"
-              style={{
-                marginLeft: 4,
-                padding: '4px 10px',
-                borderRadius: 6,
-                background: 'rgba(239, 68, 68, 0.14)',
-                border: '1px solid rgba(239, 68, 68, 0.40)',
-                color: '#fca5a5',
-                fontFamily: 'inherit',
-                fontSize: rem(10), fontWeight: 700, letterSpacing: '0.10em',
-                textTransform: 'uppercase',
-                cursor: 'pointer',
-              }}
-            >
-              Clear All
-            </button>
-          </div>
-
-          {/* Section separator — tall vertical rule between Draw
-              and Record/Compare groups. Matches the rule between
-              Playback and Draw on the other side of the Draw block. */}
-          <span style={{
-            width: 1,
-            alignSelf: 'stretch',
-            background: 'var(--border-strong)',
-          }} />
-          </>)}
-
-          {/* COACH-ONLY: Record (narration → Coach Review) + Compare
-              (browse other athletes'/MLB video). Players get playback only,
-              so this whole group is gated too. */}
-          {isCoach && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {/* Record button — composite recording of the grid. */}
-            {playerId && (
-              <button
-                type="button"
-                onClick={recordState === 'recording' ? stopRecording : startRecording}
-                disabled={recordState === 'starting' || recordState === 'uploading'}
-                title="Record narration (composite of all visible angles + mic)"
-                style={{
-                  background: recBg,
-                  border: `1px solid ${recBorder}`,
-                  color: recColor,
-                  padding: '8px 14px',
-                  borderRadius: 8,
-                  fontSize: rem(11),
-                  fontWeight: 700,
-                  letterSpacing: '0.06em',
-                  textTransform: 'uppercase',
-                  cursor: (recordState === 'starting' || recordState === 'uploading') ? 'wait' : 'pointer',
-                  fontFamily: 'inherit',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                }}
-              >
-                {recordState === 'recording' && (
-                  <span style={{
-                    display: 'inline-block', width: 7, height: 7, borderRadius: 4,
-                    background: '#ef4444',
-                    animation: 'bundle-rec-pulse 1.2s ease-in-out infinite',
-                  }} />
-                )}
-                {recordState === 'starting' && '…'}
-                {recordState === 'recording' && '■ Stop'}
-                {recordState === 'uploading' && 'Saving…'}
-                {recordState === 'saved' && '✓ Saved'}
-                {recordState === 'error' && '⚠ Retry'}
-                {recordState === 'idle' && '● Record'}
-                <style>{`@keyframes bundle-rec-pulse { 0%,100% { opacity: 1 } 50% { opacity: 0.35 } }`}</style>
-              </button>
-            )}
-
-            {/* Mic-active indicator — appears next to Record while
-                recording. Confirms the coach's mic is hot AND being
-                captured into the MediaRecorder stream alongside the
-                silent video composite. */}
-            {recordState === 'recording' && (
-              <span
-                title="Microphone is being captured"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 10px',
-                  borderRadius: 8,
-                  background: 'rgba(239,68,68,0.15)',
-                  border: '1px solid rgba(239,68,68,0.45)',
-                  color: '#fecaca',
-                  fontSize: rem(11),
-                  fontWeight: 700,
-                  letterSpacing: '0.04em',
-                }}
-              >
-                <span style={{ fontSize: rem(14), lineHeight: 1 }}>🎙</span>
-                MIC LIVE
-              </span>
-            )}
-
-            {/* Compare toggle — opens a picker pane (Position / Athlete
-                / MLB / Drills). The selected video populates a grid
-                cell for side-by-side comparison. */}
-            <button
-              type="button"
-              onClick={() => {
-                setCompareOn((v) => {
-                  const next = !v;
-                  if (next) {
-                    setCompareHidden(false);
-                  } else {
-                    setCompareSrc(null);
-                  }
-                  return next;
-                });
-              }}
-              title="Pick a video to compare alongside the bundle"
-              /* Compare button — IDLE state flips per theme like the
-                 Record button above. Active (compareOn) state keeps
-                 the accent-blue chip in both themes — the blue
-                 reads on either backdrop. In light theme the active
-                 text shifts a touch darker so it still reads against
-                 the lighter blue tint without disappearing into the
-                 surrounding white bubble. */
-              style={{
-                background: compareOn
-                  ? 'rgba(126,182,255,0.20)'
-                  : (isLight ? 'rgba(0, 0, 0, 0.04)' : 'rgba(255,255,255,0.06)'),
-                border: `1px solid ${compareOn
-                  ? 'rgba(126,182,255,0.55)'
-                  : (isLight ? 'rgba(0, 0, 0, 0.14)' : 'rgba(255,255,255,0.18)')}`,
-                color: compareOn
-                  ? (isLight ? '#1F5FD1' : '#cfe0ff')
-                  : (isLight ? '#0a0d12' : '#fff'),
-                padding: '8px 14px',
-                borderRadius: 8,
-                fontSize: rem(11),
-                fontWeight: 700,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
-                cursor: 'pointer',
-                fontFamily: 'inherit',
-              }}
-            >
-              {compareOn ? '✓ Compare' : 'Compare'}
-            </button>
-          </div>
+              )}
+            </div>
           )}
         </div>
-      </div>
-      </div>{/* /outer white bubble — contains header + error + grid + playback toolbar */}
+
+        {/* ── Dock: scrubber, transport, speed, stopwatch, coach tools ──
+            Synced mode drives every angle from here. Unsynced mode gives
+            each angle its own bar under the video; the dock keeps the
+            coach tools. */}
+        <div className={styles.dock}>
+          {synced && (
+            <div className={styles.scrubRow}>
+              <span className={styles.time}>{fmtTime(masterTime)}</span>
+              <input
+                type="range"
+                className={styles.range}
+                min={0}
+                /* Stays usable while the duration is still loading (some
+                   sources only report it after first play): falls back to
+                   60 s and the seek clamps to what the browser has. */
+                max={masterDuration > 0 ? masterDuration : 60}
+                step={0.01}
+                value={masterDuration > 0
+                  ? Math.min(Math.max(masterTime, 0), masterDuration)
+                  : Math.min(Math.max(masterTime, 0), 60)}
+                style={{ '--p': `${pct}%` } as React.CSSProperties}
+                onPointerDown={() => { scrubbingRef.current = true; }}
+                onPointerUp={() => { scrubbingRef.current = false; }}
+                onBlur={() => { scrubbingRef.current = false; }}
+                onInput={(e) => {
+                  const t = Number((e.target as HTMLInputElement).value);
+                  setMasterTime(t);
+                  const master = videoRefs.current[0];
+                  if (master) {
+                    try { master.currentTime = t; } catch { /* ignore */ }
+                  }
+                }}
+                onChange={(e) => {
+                  scrubbingRef.current = false;
+                  const t = Number((e.target as HTMLInputElement).value);
+                  setMasterTime(t);
+                  const master = videoRefs.current[0];
+                  if (master) {
+                    try { master.currentTime = t; } catch { /* ignore */ }
+                  }
+                }}
+                aria-label="Playback position"
+              />
+              <span className={`${styles.time} ${styles.timeEnd}`}>{fmtTime(masterDuration)}</span>
+            </div>
+          )}
+
+          <div className={styles.controls}>
+            {synced ? (
+              <>
+                <div className={`${styles.group} ${styles.transport}`}>
+                  <button type="button" className={styles.stepBtn} onClick={() => stepFrame(-1)} aria-label="Step back one frame" title="Step back one frame (←)">
+                    {Icon.stepBack}
+                  </button>
+                  <button type="button" className={styles.playBtn} onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
+                    {playing ? Icon.pause : <span className={styles.playIcon} style={{ display: 'inline-flex' }}>{Icon.play}</span>}
+                  </button>
+                  <button type="button" className={styles.stepBtn} onClick={() => stepFrame(1)} aria-label="Step forward one frame" title="Step forward one frame (→)">
+                    {Icon.stepFwd}
+                  </button>
+                </div>
+
+                <div className={`${styles.speedWrap} ${styles.speedGroup}`} ref={speedRef}>
+                  <div className={styles.seg} role="group" aria-label="Playback speed">
+                    {SPEED_PRESETS.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        className={`${styles.segBtn} ${!customSpeed && Math.abs(rate - s) < 0.001 ? styles.segOn : ''}`}
+                        onClick={() => setSpeed(s, s < 1)}
+                        aria-pressed={!customSpeed && Math.abs(rate - s) < 0.001}
+                      >
+                        {s}×
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`${styles.segBtn} ${customSpeed ? styles.segOn : ''}`}
+                      onClick={() => setSpeedOpen((o) => !o)}
+                      aria-label="Fine-tune speed"
+                      aria-expanded={speedOpen}
+                      title="Fine-tune speed"
+                    >
+                      {customSpeed ? `${rate.toFixed(2)}×` : Icon.sliders}
+                    </button>
+                  </div>
+                  {speedOpen && (
+                    <div className={styles.speedPop}>
+                      <div className={styles.popHead}>
+                        <span>Speed</span>
+                        <strong>{rate.toFixed(2)}×</strong>
+                      </div>
+                      <input
+                        type="range"
+                        className={styles.range}
+                        min={SPEED_MIN}
+                        max={SPEED_MAX}
+                        step={0.05}
+                        value={rate}
+                        style={{ width: '100%', '--p': `${((rate - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)) * 100}%` } as React.CSSProperties}
+                        onChange={(e) => setSpeed(Number(e.target.value))}
+                        aria-label="Playback speed"
+                      />
+                      <div className={styles.popScale}><span>{SPEED_MIN}×</span><span>{SPEED_MAX}×</span></div>
+                    </div>
+                  )}
+                </div>
+
+                {videoRefs.current[0] && (
+                  <div className={`${styles.group} ${styles.timerGroup}`}>
+                    <VideoStopwatch
+                      videoRef={{ current: videoRefs.current[0] }}
+                      /* The synced stopwatch paints its timer over EVERY
+                         visible angle (and the compare pane). */
+                      overlayTargets={() => {
+                        const list: (HTMLVideoElement | null)[] = [];
+                        for (let i = 0; i < videoRefs.current.length; i++) {
+                          if (hiddenIdx.has(i)) continue;
+                          list.push(videoRefs.current[i]);
+                        }
+                        if (compareOn && !compareHidden && compareVideoRef.current) {
+                          list.push(compareVideoRef.current);
+                        }
+                        return list;
+                      }}
+                      buttonStyle={{ width: rem(38), height: rem(38), borderRadius: 999 }}
+                      resetStyle={{ width: rem(30), height: rem(30), borderRadius: 999 }}
+                      readoutStyle={{ fontFamily: 'inherit', fontSize: rem(14), fontWeight: 650, minWidth: rem(52) }}
+                    />
+                  </div>
+                )}
+              </>
+            ) : (
+              <span className={styles.note}>Unsynced — each angle has its own controls.</span>
+            )}
+
+            {/* COACH-ONLY: drawing, Record (narration → Coach Review) and
+                Compare. Players get playback only. */}
+            {isCoach && (
+              <div className={styles.tools}>
+                <div className={styles.group} role="group" aria-label="Draw">
+                  {DRAW_TOOLS.map((t) => {
+                    const active = drawingTool === t.key;
+                    return (
+                      <button
+                        key={t.key}
+                        type="button"
+                        className={`${styles.toolBtn} ${active ? styles.toolOn : ''}`}
+                        aria-label={t.label}
+                        aria-pressed={active}
+                        title={t.label}
+                        onClick={() => setDrawingTool(active ? null : (t.key as DrawingTool))}
+                      >
+                        {t.svg}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className={styles.sep} />
+                <div className={styles.group}>
+                  {DRAW_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`${styles.swatch} ${drawingColor === c ? styles.swatchOn : ''}`}
+                      style={{ background: c }}
+                      aria-label={`Color ${c}`}
+                      title={`Color ${c}`}
+                      onClick={() => setDrawingColor(c as DrawingColor)}
+                    />
+                  ))}
+                  <button type="button" className={styles.textBtn} onClick={clearAllDrawings} title="Clear all annotations across every pane">
+                    Clear
+                  </button>
+                </div>
+                <span className={styles.sep} />
+                {playerId && (
+                  <button
+                    type="button"
+                    className={`${styles.pillBtn} ${
+                      recordState === 'recording' ? styles.recLive
+                      : recordState === 'saved' ? styles.recSaved
+                      : recordState === 'error' ? styles.recError
+                      : ''}`}
+                    onClick={recordState === 'recording' ? stopRecording : startRecording}
+                    disabled={recordState === 'starting' || recordState === 'uploading'}
+                    title="Record narration (composite of all visible angles + mic)"
+                  >
+                    <span className={styles.recDot} />
+                    {recordState === 'starting' ? 'Starting…'
+                      : recordState === 'recording' ? 'Stop'
+                      : recordState === 'uploading' ? 'Saving…'
+                      : recordState === 'saved' ? 'Saved'
+                      : recordState === 'error' ? 'Retry'
+                      : 'Record'}
+                  </button>
+                )}
+                {/* Mic-live chip while recording — the coach's mic is being
+                    captured with the video composite. */}
+                {recordState === 'recording' && (
+                  <span className={styles.micChip} title="Microphone is being captured">
+                    {Icon.mic} Mic live
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className={`${styles.pillBtn} ${compareOn ? styles.compareOn : ''}`}
+                  onClick={() => {
+                    setCompareOn((v) => {
+                      const next = !v;
+                      if (next) setCompareHidden(false);
+                      else setCompareSrc(null);
+                      return next;
+                    });
+                  }}
+                  title="Pick a video to compare alongside this one"
+                  aria-pressed={compareOn}
+                >
+                  {Icon.compare} Compare
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>{/* /panel */}
 
       {/* Pending clip preview overlay — sits on top of the modal
           when `pendingClip` is set (i.e. recording just stopped).
@@ -2048,7 +1681,7 @@ export function VideoBundleModal({
                 type="button"
                 onClick={discardClip}
                 disabled={recordState === 'uploading'}
-                style={pendingBtnStyle('neutral', isLight, recordState === 'uploading')}
+                style={pendingBtnStyle('neutral', false, recordState === 'uploading')}
               >
                 Discard
               </button>
@@ -2056,7 +1689,7 @@ export function VideoBundleModal({
                 type="button"
                 onClick={restartClip}
                 disabled={recordState === 'uploading'}
-                style={pendingBtnStyle('neutral', isLight, recordState === 'uploading')}
+                style={pendingBtnStyle('neutral', false, recordState === 'uploading')}
               >
                 ⟳ Restart
               </button>
@@ -2064,7 +1697,7 @@ export function VideoBundleModal({
                 type="button"
                 onClick={saveClip}
                 disabled={recordState === 'uploading' || !playerId}
-                style={pendingBtnStyle('primary', isLight, recordState === 'uploading')}
+                style={pendingBtnStyle('primary', false, recordState === 'uploading')}
               >
                 {recordState === 'uploading' ? 'Saving…' : '✓ Save to Profile'}
               </button>

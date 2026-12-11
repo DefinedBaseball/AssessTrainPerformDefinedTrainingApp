@@ -114,7 +114,7 @@ const CATEGORY_DISPLAY: Record<string, string> = {
   COACHING:       'Coaching',
 };
 
-function formatCategoryLabel(category: string | null | undefined): string {
+export function formatCategoryLabel(category: string | null | undefined): string {
   if (!category) return '';
   const key = category.toUpperCase();
   return CATEGORY_DISPLAY[key] ?? category;

@@ -1898,9 +1898,8 @@ export function PitchingTab({
                 }}>
                   Coach Reviews — attached to this report
                 </span>
-                <div style={{
+                <div className={aStyles.videoGrid} style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                   gridAutoRows: 'max-content',
                   gap: 12,
                   maxHeight: 720,
@@ -1979,9 +1978,8 @@ export function PitchingTab({
                   : undefined}
               />
               {hasVideos ? (
-                <div style={{
+                <div className={aStyles.videoGrid} style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                   gridAutoRows: 'max-content',
                   gap: 12,
                   marginBottom: 24,

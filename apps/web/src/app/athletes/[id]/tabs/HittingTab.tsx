@@ -1535,9 +1535,8 @@ export function HittingTab(props: TabProps) {
                   : undefined}
               />
               {hasVideos ? (
-                <div style={{
+                <div className={aStyles.videoGrid} style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                   gridAutoRows: 'max-content',
                   gap: 12,
                   marginBottom: 24,

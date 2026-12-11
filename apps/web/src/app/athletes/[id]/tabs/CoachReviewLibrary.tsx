@@ -19,6 +19,7 @@
 import { rem } from '@/lib/rem';
 import { useMemo } from 'react';
 import { Section, SectionHeader, VideoBundleCard } from '@/components/assessment';
+import aStyles from '@/components/assessment/assessment.module.css';
 import { bundleVideos, normalizeVideoTitle } from '@/lib/video-titles';
 import type { TabProps } from '../helpers';
 
@@ -62,9 +63,8 @@ export function CoachReviewLibrary({
            — grey bubble, category-colored border, white text.
            Bundled in case a recorded Coach Review ever carries
            multiple angles (rare; usually a single composite). */
-        <div style={{
+        <div className={aStyles.videoGrid} style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
           gridAutoRows: 'max-content',
           gap: 12,
         }}>

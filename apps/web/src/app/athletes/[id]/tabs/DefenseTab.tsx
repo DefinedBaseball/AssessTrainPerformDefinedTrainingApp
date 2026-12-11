@@ -2275,9 +2275,8 @@ export function CatchingSubTab({
               style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
             >
               <SectionHeader title="Coach Reviews — attached to this report" />
-              <div style={{
+              <div className={aStyles.videoGrid} style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                 gridAutoRows: 'max-content',
                 gap: 12,
                 maxHeight: 720,
@@ -2358,9 +2357,8 @@ export function CatchingSubTab({
                    three of those rows; anything beyond becomes
                    scrollable within the section so the gallery never
                    grows the page indefinitely. */
-                <div style={{
+                <div className={aStyles.videoGrid} style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                   gridAutoRows: 'max-content',
                   gap: 12,
                   marginBottom: 24,
@@ -2712,9 +2710,8 @@ export function InfieldSubTab({
               style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
             >
               <SectionHeader title="Coach Reviews — attached to this report" />
-              <div style={{
+              <div className={aStyles.videoGrid} style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                 gridAutoRows: 'max-content',
                 gap: 12,
                 maxHeight: 720,
@@ -2792,9 +2789,8 @@ export function InfieldSubTab({
                    three of those rows; anything beyond becomes
                    scrollable within the section so the gallery never
                    grows the page indefinitely. */
-                <div style={{
+                <div className={aStyles.videoGrid} style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                   gridAutoRows: 'max-content',
                   gap: 12,
                   marginBottom: 24,
@@ -3149,9 +3145,8 @@ export function OutfieldSubTab({
               style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
             >
               <SectionHeader title="Coach Reviews — attached to this report" />
-              <div style={{
+              <div className={aStyles.videoGrid} style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                 gridAutoRows: 'max-content',
                 gap: 12,
                 maxHeight: 720,
@@ -3229,9 +3224,8 @@ export function OutfieldSubTab({
                    three of those rows; anything beyond becomes
                    scrollable within the section so the gallery never
                    grows the page indefinitely. */
-                <div style={{
+                <div className={aStyles.videoGrid} style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                   gridAutoRows: 'max-content',
                   gap: 12,
                   marginBottom: 24,

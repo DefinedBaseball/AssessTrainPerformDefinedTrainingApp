@@ -41,6 +41,12 @@ interface Props {
    *  showing even if the master angle is hidden). Off-screen / hidden videos
    *  report a zero-size rect and are skipped automatically. */
   overlayTargets?: () => (HTMLVideoElement | null)[];
+  /** Optional shape overrides (size / radius) for the Start-Stop and Reset
+   *  buttons and the readout — the video viewer uses round buttons. Colours
+   *  still follow the running state. */
+  buttonStyle?: React.CSSProperties;
+  resetStyle?: React.CSSProperties;
+  readoutStyle?: React.CSSProperties;
 }
 
 /** Cheap frame-to-frame equality so the 60 fps sampler only re-renders when a
@@ -63,7 +69,7 @@ function fmtElapsed(sec: number): string {
   return `${m}:${s.toFixed(2).padStart(5, '0')}`;
 }
 
-export function VideoStopwatch({ videoRef, style, overlayTargets }: Props) {
+export function VideoStopwatch({ videoRef, style, overlayTargets, buttonStyle, resetStyle, readoutStyle }: Props) {
   const { theme } = useTheme();
   const isLight = theme === 'light';
 
@@ -211,7 +217,7 @@ export function VideoStopwatch({ videoRef, style, overlayTargets }: Props) {
             </div>
           ))}
         </>,
-        document.body,
+        (document.fullscreenElement as HTMLElement | null) ?? document.body,
       )
     : null;
 
@@ -246,6 +252,7 @@ export function VideoStopwatch({ videoRef, style, overlayTargets }: Props) {
           color: running ? 'var(--text-bright)' : (isLight ? 'var(--text)' : 'var(--text)'),
           cursor: 'pointer',
           transition: 'background 0.12s ease, border-color 0.12s ease',
+          ...buttonStyle,
         }}
       >
         {/* Stopwatch icon — dial + crown + hand. */}
@@ -270,6 +277,7 @@ export function VideoStopwatch({ videoRef, style, overlayTargets }: Props) {
           fontSize: 16,
           letterSpacing: '0.02em',
           color: running ? accent : (hasValue ? 'var(--text-bright)' : 'var(--text-muted)'),
+          ...readoutStyle,
         }}
       >
         {fmtElapsed(display)}
@@ -294,6 +302,7 @@ export function VideoStopwatch({ videoRef, style, overlayTargets }: Props) {
             border: '1px solid var(--border)',
             color: 'var(--text-muted)',
             cursor: 'pointer',
+            ...resetStyle,
           }}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none"

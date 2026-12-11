@@ -273,9 +273,12 @@ export function VideoBundleCard({
 
   /* ── Coach Dashboard theme ── */
   if (themed) {
+    /* Phones fit 3 cards per row, so the info area under the preview is
+       trimmed (smaller buttons, tighter padding) to keep cards near square. */
+    const phone = isMobile && !compact;
     const iconBtn: CSSProperties = {
-      width: 24,
-      height: 24,
+      width: phone ? 20 : 24,
+      height: phone ? 20 : 24,
       borderRadius: 7,
       border: '1px solid var(--border-light)',
       background: 'transparent',
@@ -315,7 +318,11 @@ export function VideoBundleCard({
           {/* Top half — the video, full bleed, with the round play button. A
               thin rule in the category colour marks the type. */}
           <div style={{
-            position: 'relative', height: compact ? 88 : 130, background: '#000', flexShrink: 0,
+            position: 'relative', background: '#000', flexShrink: 0,
+            /* Phones: the preview takes the video's own shape from the card's
+               width (capped at the desktop height), so a narrow card isn't a
+               tall thin strip. */
+            ...(phone ? { aspectRatio: '16 / 9', maxHeight: 130 } : { height: compact ? 88 : 130 }),
             borderBottom: `2px solid ${colors.border}`,
           }}>
             {first.originalUrl ? (
@@ -338,7 +345,7 @@ export function VideoBundleCard({
           </div>
 
           {/* Bottom half — title, player · date, then actions + clip count. */}
-          <div style={{ padding: compact ? '7px 10px 8px' : '12px 14px', display: 'flex', flexDirection: 'column', gap: compact ? 3 : 4, minWidth: 0 }}>
+          <div style={{ padding: compact ? '7px 10px 8px' : phone ? '6px 8px 7px' : '12px 14px', display: 'flex', flexDirection: 'column', gap: compact || phone ? 3 : 4, minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
               <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: colors.border, flexShrink: 0 }} />
               <span style={{
@@ -355,7 +362,7 @@ export function VideoBundleCard({
                 {subtitle && !hideLabel ? `${subtitle} · ` : ''}{dateStr}
               </div>
             )}
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: compact ? 3 : 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: compact ? 3 : phone ? 2 : 6 }}>
               {first.originalUrl && !isMobile && (
                 <button type="button" onClick={handleDownload} onKeyDown={(e) => e.stopPropagation()}
                   title="Download video" aria-label="Download video" style={iconBtn}>

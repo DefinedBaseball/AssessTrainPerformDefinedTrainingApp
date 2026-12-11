@@ -37,6 +37,7 @@ import { RichTextEditor } from '@/components/RichTextEditor';
 import { sanitizeHtml, isBlankNoteHtml } from '@/lib/sanitize';
 import { SeasonStatsSection } from '../components/SeasonStatsSection';
 import { WEIGHT_CHANGED_EVENT, type WeightChangedDetail } from '@/components/WeightTracker';
+import aStyles from '@/components/assessment/assessment.module.css';
 
 /* ═══════════════════════════════════════════
    CHART TOKENS — master is dark-only, so these
@@ -1097,9 +1098,8 @@ function PlayerVideosPanel({ playerId, reports }: { playerId: string; reports?: 
                       {videos.filter((v) => bucket.matches((v.category || '').toUpperCase())).length} on file
                     </span>
                   </div>
-                  <div style={{
+                  <div className={aStyles.videoGrid} style={{
                     display: 'grid',
-                    gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                     gap: 12,
                   }}>
                     {bundles.map((b) => {

@@ -7,6 +7,7 @@ import * as api from '@/lib/api';
 import type { Player, VideoWithPlayer } from '@/lib/api';
 import { bundleVideos } from '@/lib/video-titles';
 import { VideoBundleModal, VideoBundleCard } from '@/components/assessment';
+import aStyles from '@/components/assessment/assessment.module.css';
 import styles from './page.module.css';
 /* Coach Dashboard theme: canvas, banner and bubble surfaces. */
 import eduStyles from '../../education/page.module.css';
@@ -619,9 +620,8 @@ export default function VideosPage() {
            standard `Category - Source - Detail` shape because on a
            multi-player library page the athlete + position is the
            most useful at-a-glance identifier. */
-        <div style={{
+        <div className={aStyles.libraryGrid} style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
           gridAutoRows: 'max-content',
           gap: 16,
         }}>
