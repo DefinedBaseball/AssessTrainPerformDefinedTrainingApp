@@ -47,6 +47,8 @@ import eduStyles from '../../education/page.module.css';
 import dashStyles from '../../page.module.css';
 import theme from '../../dashTheme.module.css';
 import { EduHeader, IconTraining } from '../../education/EduHeader';
+import { VideoBundleModal } from '@/components/assessment/VideoBundleModal';
+import { useSidebarAutoHide } from '@/lib/sidebar-autohide';
 import { tzOpt } from '@/lib/academy';
 
 /* ── Position config ──
@@ -176,6 +178,8 @@ interface LocalClip {
   savedVideoId?: string;
   /** Set when an upload is in-flight. */
   uploading?: boolean;
+  /** Upload progress 0-100 while `uploading`. */
+  uploadPct?: number;
   /** Set on upload failure. */
   uploadError?: string;
 }
@@ -205,6 +209,13 @@ export default function LiveTrainingPage() {
   const [session, setSession] = useState<LiveSession | null>(null);
   const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
   const [clips, setClips] = useState<LocalClip[]>([]);
+  /* Recorded-this-session list (below the recording screen): which
+     bundle is open in the video viewer. */
+  const [previewBundleKey, setPreviewBundleKey] = useState<string | null>(null);
+  const clipListRef = useRef<HTMLElement | null>(null);
+  /* Once the session starts the left rail tucks away (hover the left
+     edge to bring it back) so the recording screen gets the full width. */
+  useSidebarAutoHide(step !== 'setup');
 
   /* ── Per-bundle "Attach to report" picker (Save step) ──
      A bundle = every clip recorded on a single Start Video press
@@ -251,7 +262,7 @@ export default function LiveTrainingPage() {
      so the recording UI updates live when the coach renames a
      camera mid-session. The state is just a render trigger — the
      actual values come from `getCameraLabel()`. */
-  const [cameraLabelsVersion, setCameraLabelsVersion] = useState(0);
+  const [, setCameraLabelsVersion] = useState(0);
   useEffect(() => {
     const handler = () => setCameraLabelsVersion((v) => v + 1);
     window.addEventListener('camera-labels:changed', handler);
@@ -861,9 +872,19 @@ export default function LiveTrainingPage() {
   };
 
   const handleEndSession = () => {
-    if (recording) stopRecorder();
-    // Skip the save screen if nothing was recorded — just close.
-    if (clips.length === 0 && session) {
+    /* Still rolling: the stopped clip lands a moment later (recorder
+       onstop), so always go to the Save step to decide on it. */
+    if (recording) {
+      stopRecorder();
+      setStep('save');
+      return;
+    }
+    /* Skip the Save step when there's nothing left to decide — nothing
+       recorded, or every clip already saved / discarded from the
+       recorded list during the session. Uploads still in flight keep
+       the Save step (its Finish button waits for them). */
+    const undecided = clips.some(c => c.decision === 'pending' || c.uploading);
+    if (!undecided && session) {
       api.endLiveSession(session.id).catch(() => { /* ignore */ });
       // /videos is the canonical landing now (the standalone /live
       // picker was retired from the sidebar).
@@ -906,7 +927,7 @@ export default function LiveTrainingPage() {
     const player = selectedPlayers.find(p => p.id === clip.playerId);
     if (!player) return;
 
-    setClips(prev => prev.map(c => c.clientId === clientId ? { ...c, uploading: true, uploadError: undefined } : c));
+    setClips(prev => prev.map(c => c.clientId === clientId ? { ...c, uploading: true, uploadPct: 0, uploadError: undefined } : c));
     try {
       // 1) Upload the recorded blob to /videos/upload as a File.
       //    MediaRecorder produces a Blob, so wrap it in a File for
@@ -933,6 +954,11 @@ export default function LiveTrainingPage() {
         player.id,
         `Training - ${positionDef.label}${implementSuffix}${cameraSuffix}`,
         positionDef.videoCategory,
+        undefined,
+        /* Progress shows on the Save button in the recorded list. */
+        (pct) => setClips(prev => prev.map(c => (
+          c.clientId === clientId && c.uploadPct !== pct ? { ...c, uploadPct: pct } : c
+        ))),
       );
       // 2) Create the TrainingClip row linking session ↔ player ↔ video.
       await api.createTrainingClip(session.id, {
@@ -998,6 +1024,39 @@ export default function LiveTrainingPage() {
     setClips(prev => prev.map(c => c.clientId === clientId ? { ...c, decision: 'discarded' } : c));
   };
 
+  /* ── Recorded-this-session list (bundle = one Start Video press,
+     one clip per camera angle) ── */
+  const bundles = useMemo(() => {
+    const map = new Map<string, LocalClip[]>();
+    for (const c of clips) {
+      const key = c.bundleId || c.clientId;
+      const arr = map.get(key) ?? [];
+      arr.push(c);
+      map.set(key, arr);
+    }
+    return Array.from(map.entries()).map(([key, items]) => ({ key, clips: items }));
+  }, [clips]);
+  /* Save every undecided angle of a bundle, one at a time (each upload
+     attaches to the same report when one is picked on the Save step). */
+  const handleSaveBundle = async (key: string) => {
+    const pending = clips.filter(c => (c.bundleId || c.clientId) === key && c.decision === 'pending' && !c.uploading);
+    for (const c of pending) {
+      await handleSaveClip(c.clientId);
+    }
+  };
+  const handleDiscardBundle = (key: string) => {
+    setClips(prev => prev.map(c => (
+      (c.bundleId || c.clientId) === key && c.decision === 'pending' && !c.uploading
+        ? { ...c, decision: 'discarded' } : c
+    )));
+  };
+  const handleUndoDiscardBundle = (key: string) => {
+    setClips(prev => prev.map(c => (
+      (c.bundleId || c.clientId) === key && c.decision === 'discarded' ? { ...c, decision: 'pending' } : c
+    )));
+  };
+  const recordedCount = bundles.filter(b => b.clips.some(c => c.decision !== 'discarded')).length;
+
   /* Finish-Session gate: a clip is "decided" ONLY when its decision
    *  is no longer pending AND it isn't mid-upload. The previous
    *  predicate `(decision !== 'pending' || c.uploading)` treated an
@@ -1015,30 +1074,39 @@ export default function LiveTrainingPage() {
   // ── Render gates ──
   if (isLoading || !user || !isCoach) return null;
 
+  /* Title banner — the Setup / Record / Save steps ride on its right. */
+  const header = (
+    <EduHeader
+      tone="light"
+      chipInline
+      icon={<IconTraining />}
+      eyebrow="Session Capture"
+      title="Session Video"
+      subtitle={
+        step === 'setup' ? 'Pick a position and roster' :
+        step === 'recording' ? `${positionDef?.label} session in progress` :
+        'Save or discard recordings'
+      }
+      actions={(
+        <div className={styles.headerSteps} aria-label="Session steps">
+          {(['setup', 'recording', 'save'] as Step[]).map((s, i) => (
+            <div
+              key={s}
+              className={`${styles.stepDot} ${step === s ? styles.stepDotActive : ''}`}
+              aria-current={step === s ? 'step' : undefined}
+            >
+              <span>{i + 1}</span>
+              <em>{s === 'setup' ? 'Setup' : s === 'recording' ? 'Record' : 'Save'}</em>
+            </div>
+          ))}
+        </div>
+      )}
+    />
+  );
+
   return (
     <div className={`${eduStyles.page} ${dashStyles.coachDash} ${pageStyles.page}`}>
-      <EduHeader
-        tone="light"
-        chipInline
-        icon={<IconTraining />}
-        eyebrow="Session Capture"
-        title="Training"
-        subtitle={
-          step === 'setup' ? 'Pick a position and roster' :
-          step === 'recording' ? `${positionDef?.label} session in progress` :
-          'Save or discard recordings'
-        }
-      />
-
-      {/* Step indicator — three dots with the current step accented. */}
-      <div className={styles.stepperRow}>
-        {(['setup', 'recording', 'save'] as Step[]).map((s, i) => (
-          <div key={s} className={`${styles.stepDot} ${step === s ? styles.stepDotActive : ''}`}>
-            <span>{i + 1}</span>
-            <em>{s === 'setup' ? 'Setup' : s === 'recording' ? 'Record' : 'Save'}</em>
-          </div>
-        ))}
-      </div>
+      {step !== 'recording' && header}
 
       {/* ──────────── STEP 1 — SETUP ──────────── */}
       {step === 'setup' && (
@@ -1054,60 +1122,30 @@ export default function LiveTrainingPage() {
               picker-vs-action hierarchy wouldn't read. */}
           <section className={`${styles.panel} ${theme.bubble}`} data-panel-kind="position">
             <div className={styles.panelHead}>
-              <h2 className={styles.panelTitle}>Position</h2>
+              <h2 className={styles.panelTitle}>Position &amp; Athletes</h2>
+              {position && <span className={styles.countChip}>{selectedIds.size} selected</span>}
             </div>
-            <div className={styles.positionGrid}>
-              {POSITION_OPTIONS.map(opt => {
-                const active = opt.key === position;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => { setPosition(opt.key); setSelectedIds(new Set()); }}
-                    className={`${styles.positionPill} ${active ? styles.positionPillActive : ''}`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+            <div className={styles.setupFields}>
+              <PositionDropdown
+                value={position}
+                onChange={(key) => {
+                  if (key === position) return;
+                  setPosition(key);
+                  setSelectedIds(new Set());
+                }}
+              />
+              <AthleteDropdown
+                players={eligiblePlayers}
+                selected={selectedIds}
+                onChange={setSelectedIds}
+                disabled={!position}
+                loading={loadingPlayers}
+              />
             </div>
+            {position && !loadingPlayers && eligiblePlayers.length === 0 && (
+              <div className={styles.dim}>No athletes match this position. Add one in Athletes first.</div>
+            )}
           </section>
-
-          {position && (
-            <section className={`${styles.panel} ${theme.bubble}`} data-panel-kind="players">
-              <div className={styles.panelHead}>
-                <h2 className={styles.panelTitle}>Athletes</h2>
-                <span className={styles.countChip}>{selectedIds.size} selected</span>
-              </div>
-              {loadingPlayers ? (
-                <div className={styles.dim}>Loading roster…</div>
-              ) : eligiblePlayers.length === 0 ? (
-                <div className={styles.dim}>No athletes match this position. Add one in Athletes first.</div>
-              ) : (
-                <div className={styles.rosterGrid}>
-                  {eligiblePlayers.map(p => {
-                    const checked = selectedIds.has(p.id);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className={`${styles.rosterRow} ${checked ? styles.rosterRowActive : ''}`}
-                        onClick={() => setSelectedIds(prev => {
-                          const next = new Set(prev);
-                          if (next.has(p.id)) next.delete(p.id); else next.add(p.id);
-                          return next;
-                        })}
-                      >
-                        <span className={styles.rosterCheck} aria-hidden="true">{checked ? '✓' : ''}</span>
-                        <span className={styles.rosterName}>{p.firstName} {p.lastName}</span>
-                        <span className={styles.rosterMeta}>{p.positions || '—'}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-          )}
 
           <div className={styles.actionsRow}>
             <Link href="/videos" className={styles.secondaryBtn}>← Back</Link>
@@ -1124,7 +1162,13 @@ export default function LiveTrainingPage() {
       )}
 
       {/* ──────────── STEP 2 — RECORDING ──────────── */}
+      {/* The stage (title banner + roster + camera + controls) fills the
+          screen exactly, so recording needs no scrolling. The videos
+          recorded this session sit just below it — scroll down to them. */}
       {step === 'recording' && (
+        <>
+        <div className={styles.sessionStage}>
+        {header}
         <div className={styles.recordLayout}>
           {/* Roster column */}
           <aside className={`${styles.rosterColumn} ${theme.bubble}`}>
@@ -1132,7 +1176,8 @@ export default function LiveTrainingPage() {
             <div className={styles.rosterColumnList}>
               {selectedPlayers.map(p => {
                 const isActive = p.id === activePlayerId;
-                const playerClips = clips.filter(c => c.playerId === p.id).length;
+                const playerClips = bundles.filter(b => b.clips[0].playerId === p.id
+                  && b.clips.some(c => c.decision !== 'discarded')).length;
                 return (
                   <button
                     key={p.id}
@@ -1142,7 +1187,7 @@ export default function LiveTrainingPage() {
                   >
                     <span className={styles.rosterColumnName}>{p.firstName} {p.lastName}</span>
                     {playerClips > 0 && (
-                      <span className={styles.rosterColumnCount}>{playerClips} clip{playerClips === 1 ? '' : 's'}</span>
+                      <span className={styles.rosterColumnCount}>{playerClips} video{playerClips === 1 ? '' : 's'}</span>
                     )}
                   </button>
                 );
@@ -1152,97 +1197,81 @@ export default function LiveTrainingPage() {
 
           {/* Camera + record column */}
           <section className={`${styles.cameraColumn} ${theme.bubble}`}>
-            {/* Implement / drill-type tag bar — sits above the camera
-                frame so the coach can see and switch the current
-                tag at a glance. Changing the tag mid-recording is
-                allowed; the in-flight clip keeps its snapshotted
-                value (see `implementSnapshot` in `startRecorder`),
-                so the change applies to the NEXT clip. The bar is
-                hidden when the position has no implements
-                configured. */}
-            {availableImplements.length > 0 && (
-              <div className={styles.implementBar} role="radiogroup" aria-label="Implement">
-                {availableImplements.map((imp) => {
-                  const active = imp === implement;
-                  return (
-                    <button
-                      key={imp}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => setImplement(imp)}
-                      className={`${styles.implementPill} ${active ? styles.implementPillActive : ''}`}
-                    >
-                      {imp}
-                    </button>
-                  );
-                })}
+            {/* One toolbar line above the video, left → right:
+                  Athlete · Start/Stop Video · Practice · Cameras · End Session
+                (wraps to two / three lines on narrow screens — container
+                query in the CSS). The practice type can change mid-recording
+                (it applies to the NEXT clip — the rolling one keeps its
+                snapshot, see `implementSnapshot`); cameras lock while
+                recording so every angle of a press is captured. Camera names
+                come from Settings → Cameras, falling back to the browser's
+                device label; this re-renders when they're renamed
+                (`camera-labels:changed`). */}
+            <div className={`${styles.stageToolbar} ${availableImplements.length === 0 ? styles.stageToolbarNoPractice : ''}`}>
+              <div
+                className={styles.stageAthlete}
+                title={activePlayer ? `${activePlayer.firstName} ${activePlayer.lastName}` : undefined}
+              >
+                <span className={styles.stageDdLabel}>Athlete</span>
+                {activePlayer
+                  ? <strong className={styles.stageAthleteName}>{activePlayer.firstName} {activePlayer.lastName}</strong>
+                  : <span className={`${styles.stageAthleteName} ${styles.ddPlaceholder}`}>Pick from the roster</span>}
               </div>
-            )}
-            {/* Camera selector bar — pinned at the TOP of the
-                video column. Coach picks which detected video
-                inputs to record from. Names come from Settings →
-                Cameras (OBS-style friendly labels) with the
-                browser's reported `MediaDeviceInfo.label` as a
-                fallback for un-named devices. Capped at
-                `MAX_CAMERAS` (4): once 4 are checked, the
-                un-checked pills go disabled until the coach
-                un-checks one. The whole bar is disabled
-                mid-recording so a press of Stop is required before
-                reconfiguring the angle set (avoids the "I started
-                a clip with 3 cams but only 2 saved" gotcha). */}
-            {availableCameras.length > 0 && (
-              <div className={styles.cameraSelectorBar}>
-                <div className={styles.cameraSelectorHead}>
-                  <span className={styles.cameraSelectorLabel}>Cameras</span>
-                  <span className={styles.cameraSelectorCount}>
-                    {selectedCameraIds.length} / {MAX_CAMERAS}
-                  </span>
-                </div>
-                <div className={styles.implementBar} role="group" aria-label="Cameras">
-                  {/* Hidden span reads `cameraLabelsVersion` so the
-                      label values re-render when the coach edits a
-                      camera name in Settings while the session is
-                      open. */}
-                  <span style={{ display: 'none' }}>{cameraLabelsVersion}</span>
-                  {availableCameras.map((cam, i) => {
-                    const active = selectedCameraIds.includes(cam.deviceId);
-                    const atCap = !active && selectedCameraIds.length >= MAX_CAMERAS;
-                    const label = getCameraLabel(
-                      cam.deviceId,
-                      cam.label || `Camera ${i + 1}`,
-                    );
-                    return (
-                      <button
-                        key={cam.deviceId}
-                        type="button"
-                        role="checkbox"
-                        aria-checked={active}
-                        disabled={recording || atCap}
-                        onClick={() => setSelectedCameraIds((prev) => {
-                          if (prev.includes(cam.deviceId)) {
-                            return prev.filter((id) => id !== cam.deviceId);
-                          }
-                          if (prev.length >= MAX_CAMERAS) return prev;
-                          return [...prev, cam.deviceId];
-                        })}
-                        className={`${styles.implementPill} ${active ? styles.implementPillActive : ''}`}
-                        style={(recording || atCap)
-                          ? { opacity: 0.55, cursor: 'not-allowed' }
-                          : undefined}
-                        title={
-                          recording ? 'Stop recording to change camera selection'
-                          : atCap   ? `Max ${MAX_CAMERAS} cameras at once — uncheck one first`
-                          : label
-                        }
-                      >
-                        {active ? '◉ ' : '○ '}{label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+              {!recording ? (
+                <button
+                  type="button"
+                  /* Disable unless we have an active player AND at least
+                     one camera stream open. Without an open stream there's
+                     nothing to record; this keeps the coach from pressing
+                     Start while permission is still pending or the stream
+                     is dead. */
+                  disabled={
+                    !activePlayer
+                    || !!cameraError
+                    || selectedCameraIds.length === 0
+                    || !selectedCameraIds.some((id) => streamsRef.current.has(id))
+                  }
+                  onClick={startRecorder}
+                  className={`${styles.primaryBtn} ${styles.stageBtn} ${styles.stageStartBtn}`}
+                >
+                  ● Start Video
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={stopRecorder}
+                  className={`${styles.dangerBtn} ${styles.stageBtn} ${styles.stageStartBtn}`}
+                >
+                  ■ Stop Video
+                </button>
+              )}
+              {availableImplements.length > 0 && (
+                <PracticeDropdown
+                  className={styles.stagePractice}
+                  options={availableImplements}
+                  value={implement}
+                  onChange={setImplement}
+                />
+              )}
+              <CameraDropdown
+                className={styles.stageCameras}
+                cameras={availableCameras.map((cam, i) => ({
+                  id: cam.deviceId,
+                  label: getCameraLabel(cam.deviceId, cam.label || `Camera ${i + 1}`),
+                }))}
+                selected={selectedCameraIds}
+                onChange={setSelectedCameraIds}
+                max={MAX_CAMERAS}
+                locked={recording}
+              />
+              <button
+                type="button"
+                className={`${styles.secondaryBtn} ${styles.stageBtn} ${styles.stageEndBtn}`}
+                onClick={handleEndSession}
+              >
+                End Session
+              </button>
+            </div>
 
             {/* Multi-angle preview grid — one tile per selected
                 camera. Tiles auto-fit so 1 cam fills the column,
@@ -1251,13 +1280,17 @@ export default function LiveTrainingPage() {
                 the ref callback below so the stream lifecycle
                 effect can attach `srcObject` once the stream lands. */}
             {cameraError ? (
-              <div className={styles.cameraError}>
-                <strong>Camera blocked:</strong> {cameraError}
+              /* Inside a frame: the error box is absolutely positioned and
+                 used to cover the feed + camera pills above it. */
+              <div className={styles.cameraFrame}>
+                <div className={styles.cameraError}>
+                  <strong>Camera blocked:</strong>&nbsp;{cameraError}
+                </div>
               </div>
             ) : selectedCameraIds.length === 0 ? (
               <div className={styles.cameraFrame}>
                 <div className={styles.cameraError}>
-                  Pick at least one camera from the bar above to start recording.
+                  Pick at least one camera from the Cameras menu above to start recording.
                 </div>
               </div>
             ) : (
@@ -1373,57 +1406,109 @@ export default function LiveTrainingPage() {
                 })}
               </div>
             )}
-
-            <div className={styles.cameraControls}>
-              <div className={styles.cameraSubject}>
-                {activePlayer
-                  ? <>Recording: <strong>{activePlayer.firstName} {activePlayer.lastName}</strong></>
-                  : <>Select a player on the left to start recording</>}
-              </div>
-              <div className={styles.cameraButtons}>
-                {!recording ? (
-                  <button
-                    type="button"
-                    /* Disable unless we have an active player AND at
-                       least one camera stream open. Without an open
-                       stream there's nothing to record; this keeps
-                       the coach from pressing Start while permission
-                       is still pending or the stream is dead. */
-                    disabled={
-                      !activePlayer
-                      || !!cameraError
-                      || selectedCameraIds.length === 0
-                      || !selectedCameraIds.some((id) => streamsRef.current.has(id))
-                    }
-                    onClick={startRecorder}
-                    className={styles.primaryBtn}
-                  >
-                    ● Start Video
-                    {selectedCameraIds.length > 1 ? ` (${selectedCameraIds.length} cams)` : ''}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={stopRecorder}
-                    className={styles.dangerBtn}
-                  >
-                    ■ Stop Video
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={styles.secondaryBtn}
-                  onClick={handleEndSession}
-                >
-                  End Session
-                </button>
-              </div>
-              <div className={styles.dim}>
-                {clips.length} clip{clips.length === 1 ? '' : 's'} captured so far. Switching players mid-recording auto-saves the current clip.
-              </div>
-            </div>
           </section>
         </div>
+        </div>
+
+        {/* ── Recorded this session ── newest first. Tap a video to play
+            it (every angle, synced); Save uploads it to the athlete's
+            profile now, Discard drops it (Undo until the session ends). */}
+        <section
+          ref={clipListRef}
+          className={`${styles.panel} ${theme.bubble} ${styles.sessionClips}`}
+          data-panel-kind="save"
+        >
+          <div className={styles.panelHead}>
+            <h2 className={styles.panelTitle}>Recorded This Session</h2>
+            <span className={styles.countChip}>
+              {recordedCount} video{recordedCount === 1 ? '' : 's'}
+              {' · '}{bundles.filter(b => b.clips.every(c => c.decision === 'saved')).length} saved
+            </span>
+          </div>
+          {bundles.length === 0 ? (
+            <div className={styles.dim}>Nothing recorded yet. Each video you record shows up here to save or discard.</div>
+          ) : (
+            <div className={styles.sessionClipList}>
+              {[...bundles].reverse().map(({ key, clips: bc }) => {
+                const first = bc[0];
+                const player = selectedPlayers.find(p => p.id === first.playerId);
+                const tsMatch = key.match(/-(\d{10,})$/);
+                const recordedAt = tsMatch
+                  ? new Date(Number(tsMatch[1])).toLocaleTimeString([], { ...tzOpt(), hour: 'numeric', minute: '2-digit' })
+                  : null;
+                const uploading = bc.filter(c => c.uploading);
+                const pending = bc.filter(c => c.decision === 'pending' && !c.uploading);
+                const allSaved = bc.every(c => c.decision === 'saved');
+                const allDiscarded = bc.every(c => c.decision === 'discarded');
+                const errors = bc.filter(c => c.uploadError && c.decision === 'pending');
+                const pct = uploading.length
+                  ? Math.round(uploading.reduce((sum, c) => sum + (c.uploadPct ?? 0), 0) / uploading.length)
+                  : 0;
+                const duration = Math.max(...bc.map(c => c.durationSec));
+                const angleNames = bc.map(c => c.cameraLabel || 'Camera').join(' · ');
+                return (
+                  <div
+                    key={key}
+                    className={`${styles.sessionClipRow} ${allDiscarded ? styles.sessionClipRowDiscarded : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className={styles.sessionClipThumb}
+                      onClick={() => setPreviewBundleKey(key)}
+                      aria-label={`Play ${player ? `${player.firstName} ${player.lastName}` : 'video'}${first.implement ? ` — ${first.implement}` : ''}`}
+                    >
+                      <video src={`${first.previewUrl}#t=0.1`} muted playsInline preload="auto" tabIndex={-1} />
+                      <span className={styles.sessionClipPlay} aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.4-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
+                      </span>
+                      <span className={styles.sessionClipDur}>{duration}s</span>
+                      {bc.length > 1 && <span className={styles.sessionClipAngles}>{bc.length} angles</span>}
+                    </button>
+                    <div className={styles.sessionClipInfo}>
+                      <div className={styles.sessionClipName}>
+                        {player ? `${player.firstName} ${player.lastName}` : 'Unknown athlete'}
+                      </div>
+                      <div className={styles.sessionClipMeta}>
+                        {[first.implement, angleNames, recordedAt].filter(Boolean).join(' · ')}
+                      </div>
+                      {errors.length > 0 && (
+                        <div className={styles.clipError}>Save failed: {errors[0].uploadError}. Try again.</div>
+                      )}
+                    </div>
+                    <div className={styles.sessionClipActions}>
+                      {uploading.length > 0 ? (
+                        <button type="button" className={styles.primaryBtn} disabled>
+                          Saving… {pct}%
+                        </button>
+                      ) : allSaved ? (
+                        <span className={styles.clipSaved}>✓ Saved</span>
+                      ) : allDiscarded ? (
+                        <>
+                          <span className={styles.clipDiscarded}>Discarded</span>
+                          <button type="button" className={styles.secondaryBtn} onClick={() => handleUndoDiscardBundle(key)}>
+                            Undo
+                          </button>
+                        </>
+                      ) : pending.length > 0 ? (
+                        <>
+                          <button type="button" className={styles.primaryBtn} onClick={() => void handleSaveBundle(key)}>
+                            {errors.length > 0 ? 'Retry Save' : 'Save'}
+                          </button>
+                          <button type="button" className={styles.secondaryBtn} onClick={() => handleDiscardBundle(key)}>
+                            Discard
+                          </button>
+                        </>
+                      ) : (
+                        <span className={styles.clipSaved}>✓ Saved</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+        </>
       )}
 
       {/* ──────────── STEP 3 — SAVE ──────────── */}
@@ -1634,6 +1719,381 @@ export default function LiveTrainingPage() {
             </button>
           </div>
         </section>
+      )}
+
+      {/* Viewer for a recorded-this-session video (local recording, not
+          uploaded yet) — every angle of the press, synced. */}
+      {previewBundleKey && (() => {
+        const b = bundles.find(x => x.key === previewBundleKey);
+        if (!b) return null;
+        const first = b.clips[0];
+        const player = selectedPlayers.find(p => p.id === first.playerId);
+        const who = player ? `${player.firstName} ${player.lastName}` : 'Athlete';
+        return (
+          <VideoBundleModal
+            autoPlay
+            label={[who, first.implement].filter(Boolean).join(' — ')}
+            onClose={() => setPreviewBundleKey(null)}
+            videos={b.clips.map(c => ({
+              id: c.clientId,
+              title: [who, positionDef?.label, c.implement, c.cameraLabel].filter(Boolean).join(' - '),
+              category: positionDef?.videoCategory ?? 'HITTING',
+              createdAt: new Date(Number(first.bundleId.split('-').pop()) || Date.now()).toISOString(),
+              originalUrl: c.previewUrl,
+            }))}
+          />
+        );
+      })()}
+    </div>
+  );
+}
+
+/* ── Setup dropdowns ──────────────────────────────────────────────
+   Position = pick one; Athletes = pick several (search, Select all,
+   Clear, removable chips in the trigger). The panels drop below the
+   trigger and close on an outside tap (pointerdown — iPad doesn't send
+   mousedown to the page reliably) or Esc. */
+
+function useDropdownDismiss(open: boolean, wrapRef: React.RefObject<HTMLDivElement | null>, close: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, wrapRef, close]);
+}
+
+const isTouchScreen = () => typeof window !== 'undefined'
+  && typeof window.matchMedia === 'function'
+  && window.matchMedia('(pointer: coarse)').matches;
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <svg className={`${styles.ddChevron} ${open ? styles.ddChevronOpen : ''}`} width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2.5 4.5 6 8l3.5-3.5" />
+    </svg>
+  );
+}
+
+function PositionDropdown({ value, onChange }: { value: PositionKey | null; onChange: (key: PositionKey) => void }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  useDropdownDismiss(open, wrapRef, () => setOpen(false));
+  const current = POSITION_OPTIONS.find((o) => o.key === value) ?? null;
+  return (
+    <div className={styles.ddField} ref={wrapRef}>
+      <span className={styles.ddLabel} id="live-position-label">Position</span>
+      <button
+        type="button"
+        className={`${styles.ddTrigger} ${theme.field} ${theme.firm}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-labelledby="live-position-label"
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span className={`${styles.ddValue} ${current ? '' : styles.ddPlaceholder}`}>
+          {current ? current.label : 'Select a position…'}
+        </span>
+        <Chevron open={open} />
+      </button>
+      {open && (
+        <div className={styles.ddPanel} role="listbox" aria-labelledby="live-position-label">
+          <div className={styles.ddList}>
+            {POSITION_OPTIONS.map((opt) => {
+              const on = opt.key === value;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  role="option"
+                  aria-selected={on}
+                  className={`${styles.ddOption} ${on ? styles.ddOptionOn : ''}`}
+                  onClick={() => { onChange(opt.key); setOpen(false); }}
+                >
+                  <span className={styles.ddOptionName}>{opt.label}</span>
+                  {on && <span className={styles.ddTick} aria-hidden="true">✓</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AthleteDropdown({
+  players,
+  selected,
+  onChange,
+  disabled,
+  loading,
+}: {
+  players: Player[];
+  selected: Set<string>;
+  /* State setter, so each tap builds on the latest selection (two quick
+     taps can land before React re-renders). */
+  onChange: React.Dispatch<React.SetStateAction<Set<string>>>;
+  disabled: boolean;
+  loading: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  useDropdownDismiss(open, wrapRef, () => { setOpen(false); setSearch(''); });
+  useEffect(() => { if (disabled) { setOpen(false); setSearch(''); } }, [disabled]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return players;
+    return players.filter((p) => `${p.firstName} ${p.lastName}`.toLowerCase().includes(q)
+      || (p.positions || '').toLowerCase().includes(q));
+  }, [players, search]);
+  const chosen = players.filter((p) => selected.has(p.id));
+  const allFilteredOn = filtered.length > 0 && filtered.every((p) => selected.has(p.id));
+
+  const toggle = (id: string) => {
+    onChange((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+  const toggleAllFiltered = () => {
+    const ids = filtered.map((p) => p.id);
+    const turnOff = allFilteredOn;
+    onChange((prev) => {
+      const next = new Set(prev);
+      ids.forEach((id) => (turnOff ? next.delete(id) : next.add(id)));
+      return next;
+    });
+  };
+
+  const placeholder = disabled ? 'Pick a position first'
+    : loading ? 'Loading roster…'
+    : players.length === 0 ? 'No athletes for this position'
+    : 'Select athletes…';
+  const blocked = disabled || loading || players.length === 0;
+
+  return (
+    <div className={styles.ddField} ref={wrapRef}>
+      <span className={styles.ddLabel} id="live-athletes-label">Athletes</span>
+      <div
+        role="button"
+        tabIndex={blocked ? -1 : 0}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-disabled={blocked}
+        aria-labelledby="live-athletes-label"
+        className={`${styles.ddTrigger} ${theme.field} ${theme.firm} ${blocked ? styles.ddTriggerDisabled : ''}`}
+        onClick={() => { if (!blocked) setOpen((o) => !o); }}
+        onKeyDown={(e) => {
+          if (blocked) return;
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen((o) => !o); }
+        }}
+      >
+        <div className={styles.ddChips}>
+          {chosen.length === 0 ? (
+            <span className={`${styles.ddValue} ${styles.ddPlaceholder}`}>{placeholder}</span>
+          ) : chosen.map((p) => (
+            <span key={p.id} className={styles.ddChip}>
+              {p.firstName} {p.lastName}
+              <button
+                type="button"
+                className={styles.ddChipX}
+                aria-label={`Remove ${p.firstName} ${p.lastName}`}
+                onClick={(e) => { e.stopPropagation(); toggle(p.id); }}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+        <Chevron open={open} />
+      </div>
+      {open && (
+        <div className={styles.ddPanel}>
+          <div className={styles.ddSearchRow}>
+            <input
+              type="text"
+              className={`${styles.ddSearch} ${theme.field}`}
+              placeholder="Search athletes…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              /* Straight into Search on desktop; on a phone that would pop
+                 the keyboard over the list every time. 12pt = 16px stops
+                 iOS zooming into the field. */
+              autoFocus={!isTouchScreen()}
+              style={isTouchScreen() ? { fontSize: '12pt' } : undefined}
+              aria-label="Search athletes"
+            />
+          </div>
+          <div className={styles.ddActions}>
+            <button type="button" className={styles.ddActionBtn} onClick={toggleAllFiltered} disabled={filtered.length === 0}>
+              {allFilteredOn ? 'Unselect all' : `Select all${search.trim() ? ' shown' : ''}`} ({filtered.length})
+            </button>
+            {selected.size > 0 && (
+              <button type="button" className={styles.ddActionBtn} onClick={() => onChange(new Set())}>
+                Clear
+              </button>
+            )}
+          </div>
+          <div className={styles.ddList} role="listbox" aria-multiselectable="true" aria-labelledby="live-athletes-label">
+            {filtered.length === 0 && <div className={styles.ddEmpty}>No athletes found</div>}
+            {filtered.map((p) => {
+              const on = selected.has(p.id);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  role="option"
+                  aria-selected={on}
+                  className={`${styles.ddOption} ${on ? styles.ddOptionOn : ''}`}
+                  onClick={() => toggle(p.id)}
+                >
+                  <span className={styles.ddCheck} aria-hidden="true">{on ? '✓' : ''}</span>
+                  <span className={styles.ddOptionName}>{p.firstName} {p.lastName}</span>
+                  <span className={styles.ddMeta}>{p.positions || '—'}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ── Recording-screen dropdowns ────────────────────────────────────
+   Compact (label inside the trigger) so the row costs one line of
+   height above the video. Same panel / option styling as the Setup
+   dropdowns. */
+
+function PracticeDropdown({ options, value, onChange, className }: {
+  options: readonly string[];
+  /** Extra class on the root (grid placement in the stage toolbar). */
+  className?: string;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  useDropdownDismiss(open, wrapRef, () => setOpen(false));
+  return (
+    <div className={`${styles.ddField} ${className ?? ''}`} ref={wrapRef}>
+      <button
+        type="button"
+        className={`${styles.ddTrigger} ${styles.stageDdTrigger} ${theme.field} ${theme.firm}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`Practice type: ${value || 'none'}`}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span className={styles.stageDdLabel}>Practice</span>
+        <span className={`${styles.ddValue} ${value ? '' : styles.ddPlaceholder}`}>{value || 'Pick a type…'}</span>
+        <Chevron open={open} />
+      </button>
+      {open && (
+        <div className={styles.ddPanel} role="listbox" aria-label="Practice type">
+          <div className={styles.ddList}>
+            {options.map((opt) => {
+              const on = opt === value;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  role="option"
+                  aria-selected={on}
+                  className={`${styles.ddOption} ${on ? styles.ddOptionOn : ''}`}
+                  onClick={() => { onChange(opt); setOpen(false); }}
+                >
+                  <span className={styles.ddOptionName}>{opt}</span>
+                  {on && <span className={styles.ddTick} aria-hidden="true">✓</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CameraDropdown({ cameras, selected, onChange, max, locked, className }: {
+  cameras: Array<{ id: string; label: string }>;
+  /** Extra class on the root (grid placement in the stage toolbar). */
+  className?: string;
+  selected: string[];
+  onChange: React.Dispatch<React.SetStateAction<string[]>>;
+  max: number;
+  /** True while recording — the angle set can't change mid-clip. */
+  locked: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  useDropdownDismiss(open, wrapRef, () => setOpen(false));
+  useEffect(() => { if (locked) setOpen(false); }, [locked]);
+
+  const none = cameras.length === 0;
+  const chosen = cameras.filter((c) => selected.includes(c.id));
+  const value = none ? 'No cameras found'
+    : chosen.length === 0 ? 'Pick cameras…'
+    : chosen.map((c) => c.label).join(' + ');
+  const toggle = (id: string) => onChange((prev) => {
+    if (prev.includes(id)) return prev.filter((x) => x !== id);
+    if (prev.length >= max) return prev;
+    return [...prev, id];
+  });
+
+  return (
+    <div className={`${styles.ddField} ${className ?? ''}`} ref={wrapRef}>
+      <button
+        type="button"
+        className={`${styles.ddTrigger} ${styles.stageDdTrigger} ${theme.field} ${theme.firm} ${locked || none ? styles.ddTriggerDisabled : ''}`}
+        disabled={locked || none}
+        title={locked ? 'Stop recording to change cameras' : undefined}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`Cameras: ${value}`}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <span className={styles.stageDdLabel}>Cameras</span>
+        <span className={`${styles.ddValue} ${chosen.length ? '' : styles.ddPlaceholder}`}>{value}</span>
+        {!none && <span className={styles.stageDdCount}>{selected.length}/{max}</span>}
+        <Chevron open={open} />
+      </button>
+      {open && (
+        <div className={styles.ddPanel}>
+          <div className={styles.ddHint}>Up to {max} at once. Each camera records its own angle.</div>
+          <div className={styles.ddList} role="listbox" aria-multiselectable="true" aria-label="Cameras">
+            {cameras.map((cam) => {
+              const on = selected.includes(cam.id);
+              const atCap = !on && selected.length >= max;
+              return (
+                <button
+                  key={cam.id}
+                  type="button"
+                  role="option"
+                  aria-selected={on}
+                  disabled={atCap}
+                  title={atCap ? `Max ${max} cameras at once — uncheck one first` : cam.label}
+                  className={`${styles.ddOption} ${on ? styles.ddOptionOn : ''}`}
+                  onClick={() => toggle(cam.id)}
+                >
+                  <span className={styles.ddCheck} aria-hidden="true">{on ? '✓' : ''}</span>
+                  <span className={styles.ddOptionName}>{cam.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
     </div>
   );

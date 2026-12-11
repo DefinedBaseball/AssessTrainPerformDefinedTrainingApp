@@ -588,3 +588,73 @@
   }
 }
 
+
+/* ═══════════════════════════════════════════════════════════════
+   AUTO-HIDE RAIL — `html[data-sidebar-autohide]` (lib/sidebar-autohide.ts)
+   ---------------------------------------------------------------
+   Pages that need the whole screen (Session Video recording) flag
+   <html>. Above the phone breakpoint the rail leaves the layout
+   (position: fixed, so <main> spans the full width) and sits just off
+   the left edge. A thin hot zone on the left edge reveals it:
+     • mouse — hover the edge (sibling :hover), the rail stays out while
+       the pointer is on it and tucks away a beat after it leaves;
+     • touch — tap the edge grip (`data-peek`, set in Sidebar.tsx);
+     • keyboard — tabbing into the rail (:focus-within).
+   Phones keep the bottom bar untouched.
+   ═══════════════════════════════════════════════════════════════ */
+.edgeZone { display: none; }
+
+@media (min-width: 769px) {
+  :global(html[data-sidebar-autohide]) .edgeZone {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 16px;
+    z-index: 990;
+    cursor: pointer;
+  }
+  .edgeGrip {
+    width: 4px;
+    height: 64px;
+    margin-left: 4px;
+    border-radius: 4px;
+    background: rgba(127, 127, 127, 0.45);
+    transition: background 0.15s ease, height 0.15s ease;
+  }
+  :global(html[data-sidebar-autohide]) .edgeZone:hover .edgeGrip {
+    background: rgba(127, 127, 127, 0.8);
+    height: 96px;
+  }
+
+  :global(html[data-sidebar-autohide]) .sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    height: 100vh;
+    z-index: 1000;
+    transform: translateX(-100%);
+    box-shadow: none;
+    /* Delay on the way OUT so a brief slip off the rail doesn't snap it shut. */
+    transition: transform 0.22s ease 0.3s, box-shadow 0.22s ease 0.3s;
+  }
+  :global(html[data-sidebar-autohide]) .sidebar[data-peek='1'],
+  :global(html[data-sidebar-autohide]) .sidebar:focus-within {
+    transform: none;
+    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.45);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+  }
+}
+/* Hover reveal for real pointers only — on touch, :hover sticks after a tap. */
+@media (min-width: 769px) and (hover: hover) and (pointer: fine) {
+  :global(html[data-sidebar-autohide]) .edgeZone:hover + .sidebar,
+  :global(html[data-sidebar-autohide]) .sidebar:hover {
+    transform: none;
+    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.45);
+    transition: transform 0.2s ease 0.05s, box-shadow 0.2s ease 0.05s;
+  }
+}

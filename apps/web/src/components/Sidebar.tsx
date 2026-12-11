@@ -215,6 +215,20 @@ export function Sidebar() {
   const { academy, appLogoUrl } = useAcademy();
   /* "More" sheet (phone bottom-bar only) — see the data-nav note below. */
   const [moreOpen, setMoreOpen] = React.useState(false);
+  /* Auto-hide mode (see lib/sidebar-autohide.ts): touch screens have no
+     hover, so a tap on the left-edge grip "peeks" the rail open; a tap
+     anywhere outside it, or moving to another page, tucks it away again. */
+  const [peek, setPeek] = React.useState(false);
+  const railRef = React.useRef<HTMLElement | null>(null);
+  React.useEffect(() => { setPeek(false); }, [pathname]);
+  React.useEffect(() => {
+    if (!peek) return;
+    const onDown = (e: PointerEvent) => {
+      if (railRef.current && !railRef.current.contains(e.target as Node)) setPeek(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [peek]);
   /* Settings -> Leaderboards can turn the page off for athletes. */
   const [leaderboardOff, setLeaderboardOff] = React.useState(false);
   React.useEffect(() => {
@@ -295,10 +309,23 @@ export function Sidebar() {
                       relocated into the More sheet (see MOVES_TO_MORE).
        Above the phone breakpoint both roles render the normal left rail —
        the attribute only takes effect inside the media query. */
+    <>
+    {/* Left-edge hot zone + grip — only shown while a page has the rail on
+        auto-hide. Hovering it slides the rail in (CSS :hover sibling rule);
+        tapping it does the same on touch screens. */}
+    <div
+      className={styles.edgeZone}
+      aria-hidden="true"
+      onClick={() => setPeek(true)}
+    >
+      <span className={styles.edgeGrip} />
+    </div>
     <aside
+      ref={railRef}
       className={styles.sidebar}
       data-theme="dark"
       data-nav="bottom"
+      data-peek={peek ? '1' : undefined}
     >
       {/* ── Brand (logo only in compact rail) ── */}
       <div className={styles.brand}>
@@ -437,5 +464,6 @@ export function Sidebar() {
         </div>
       )}
     </aside>
+    </>
   );
 }

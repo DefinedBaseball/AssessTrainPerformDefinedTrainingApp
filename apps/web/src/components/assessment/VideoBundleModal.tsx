@@ -129,12 +129,15 @@ interface VideoBundleModalProps {
    *  panel. Empty / omitted → the attach UI hides and the clip
    *  saves only into the global gallery. */
   reports?: AttachableReport[];
+  /** Start playing as soon as the viewer opens (the click that opened it
+   *  counts as the user gesture, so sound is allowed). */
+  autoPlay?: boolean;
 }
 
 type RecordState = 'idle' | 'starting' | 'recording' | 'uploading' | 'saved' | 'error';
 
 export function VideoBundleModal({
-  videos, label, onClose, playerId, recordingCategory, onUploaded, reports,
+  videos, label, onClose, playerId, recordingCategory, onUploaded, reports, autoPlay = false,
 }: VideoBundleModalProps) {
   /* Coaches get the annotation (drawing) tools; players get playback only.
      Gating the modal's Draw toolbar is sufficient because the per-pane
@@ -151,13 +154,19 @@ export function VideoBundleModal({
     const primary = videos[0];
     const url = primary?.originalUrl;
     if (!url) return;
-    const ext = (url.split('?')[0].split('.').pop() || 'mp4').slice(0, 5);
     const safe = (primary.title || 'video').replace(/[^\w.-]+/g, '_') || 'video';
-    const filename = `${safe}.${ext}`;
+    /* blob: URLs (a just-recorded, not-yet-saved clip) carry no extension —
+       take it from the recording's type instead. */
+    let ext = url.startsWith('blob:') ? 'webm' : (url.split('?')[0].split('.').pop() || 'mp4').slice(0, 5);
+    let filename = `${safe}.${ext}`;
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error('fetch failed');
       const blob = await res.blob();
+      if (url.startsWith('blob:')) {
+        ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+        filename = `${safe}.${ext}`;
+      }
       const obj = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = obj; a.download = filename;
@@ -908,6 +917,21 @@ export function VideoBundleModal({
     if (m.paused || m.ended) m.play().catch(() => undefined);
     else m.pause();
   }, []);
+
+  /* autoPlay: start the main angle once it has mounted. In synced mode the
+     master's `play` event fans out to the other angles. */
+  useEffect(() => {
+    if (!autoPlay) return;
+    let tries = 0;
+    let timer = 0;
+    const go = () => {
+      const m = videoRefs.current[0];
+      if (m) { m.play().catch(() => undefined); return; }
+      if (++tries < 20) timer = window.setTimeout(go, 50);
+    };
+    go();
+    return () => window.clearTimeout(timer);
+  }, [autoPlay]);
 
   const stepFrame = useCallback((dir: 1 | -1) => {
     const m = videoRefs.current[0];

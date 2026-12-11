@@ -268,7 +268,8 @@
 
 .recordLayout {
   display: grid;
-  grid-template-columns: minmax(220px, 280px) 1fr;
+  /* Roster 20% thinner than the original 220-280px column. */
+  grid-template-columns: minmax(176px, 224px) 1fr;
   gap: 18px;
   align-items: stretch;
 }
@@ -622,33 +623,6 @@
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.18em;
-}
-
-.cameraControls {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  background:
-    radial-gradient(ellipse at 50% 35%,
-      rgba(255, 255, 255, 0.04) 0%,
-      transparent 60%),
-    rgba(10, 14, 20, 0.38);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 14px;
-}
-
-.cameraSubject {
-  font-size: 14px;
-  color: var(--text);
-}
-
-.cameraSubject strong { color: #fff; font-weight: 700; }
-
-.cameraButtons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
 }
 
 .dim {
@@ -1013,3 +987,625 @@
 [data-theme="light"] .clipRow:hover {
   border-color: rgba(0, 0, 0, 0.22);
 }
+
+/* ══════════════════════════════════════════════
+   SETUP DROPDOWNS — Position (pick one) + Athletes (pick several)
+   ══════════════════════════════════════════════ */
+.setupFields {
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 720px) {
+  .setupFields { grid-template-columns: minmax(0, 1fr); }
+}
+.ddField { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ddLabel {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.ddTrigger {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 7px 14px;
+  border-radius: 12px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ddTriggerDisabled { opacity: 0.55; cursor: not-allowed; }
+.ddValue {
+  flex: 1;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ddPlaceholder { font-weight: 500; color: var(--text-muted); }
+.ddChevron { flex: none; opacity: 0.7; transition: transform 0.15s ease; }
+.ddChevronOpen { transform: rotate(180deg); }
+.ddChips { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.ddChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 4px 11px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.ddChipX {
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.ddChipX:hover { opacity: 1; background: rgba(127, 127, 127, 0.25); }
+
+.ddPanel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  padding: 8px;
+  border-radius: 14px;
+  background: #1c1d21;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+}
+.ddSearchRow { flex: none; }
+.ddSearch {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13.5px;
+}
+.ddActions { flex: none; display: flex; justify-content: space-between; gap: 8px; padding: 0 2px; }
+.ddActionBtn {
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.ddActionBtn:hover:not(:disabled) { color: var(--text); background: rgba(127, 127, 127, 0.14); }
+.ddActionBtn:disabled { opacity: 0.5; cursor: default; }
+.ddList { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.ddOption {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ddOption:hover { background: rgba(255, 255, 255, 0.07); }
+.ddOptionOn { background: rgba(255, 255, 255, 0.1); }
+.ddOptionName { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ddTick { font-weight: 800; }
+.ddCheck {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+}
+.ddOptionOn .ddCheck { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.ddMeta {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.ddEmpty { padding: 14px 10px; font-size: 13px; color: var(--text-muted); text-align: center; }
+
+[data-theme="light"] .ddPanel {
+  background: #f3f3f3;
+  border-color: rgba(0, 0, 0, 0.14);
+  box-shadow: 0 18px 44px rgba(15, 20, 30, 0.22);
+  color: #111214;
+  --text: #111214;
+  --text-muted: #4e4f54;
+}
+[data-theme="light"] .ddOption:hover { background: rgba(0, 0, 0, 0.05); }
+[data-theme="light"] .ddOptionOn { background: rgba(0, 0, 0, 0.07); }
+[data-theme="light"] .ddCheck { border-color: rgba(0, 0, 0, 0.35); }
+
+/* ══════════════════════════════════════════════
+   SELECTED-STATE HIGHLIGHTS (both themes)
+   ══════════════════════════════════════════════
+   The light-theme surface rules above (`[data-theme="light"] .implementPill`,
+   `.rosterColumnRow`, `.rosterRow`, `.positionPill`) are more specific than
+   the plain `…Active` rules, so in Light theme the selected athlete / feed /
+   camera never looked selected. These come last and match that specificity,
+   so the selection always wins: the app accent (graphite in Light, white in
+   Dark) with its contrasting text. Shared with /live/at-bat's roster too. */
+.rosterColumnRowActive,
+.rosterColumnRowActive:hover,
+[data-theme="light"] .rosterColumnRowActive,
+[data-theme="light"] .rosterColumnRowActive:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+}
+.rosterColumnRowActive .rosterColumnCount { color: inherit; opacity: 0.75; }
+
+[data-theme="light"] .implementPillActive,
+[data-theme="light"] .implementPillActive:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+[data-theme="light"] .positionPillActive {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  box-shadow: none;
+}
+
+[data-theme="light"] .rosterRowActive,
+[data-theme="light"] .rosterRowActive:hover {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+[data-theme="light"] .rosterRowActive .rosterCheck {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Camera bar label + count were white-on-white in Light theme. */
+[data-theme="light"] .cameraSelectorLabel { color: var(--text-muted); }
+[data-theme="light"] .cameraSelectorCount { color: var(--text); }
+
+/* ══════════════════════════════════════════════
+   SESSION VIDEO — steps in the title banner, full-screen recording
+   stage, recorded-this-session list
+   ══════════════════════════════════════════════ */
+
+/* Setup / Record / Save pills on the right of the title banner. They
+   take the banner's own text colour (dark on the light banner, light on
+   the dark one); the current step is the accent fill. */
+.headerSteps {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  /* One shared track (segmented-control look) so the idle steps stay
+     readable over the banner's watermark icon. */
+  padding: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+}
+.headerSteps .stepDot,
+[data-theme="light"] .headerSteps .stepDot {
+  gap: 8px;
+  padding: 4px 13px 4px 5px;
+  font-size: 11px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  opacity: 0.72;
+}
+.headerSteps .stepDot span,
+[data-theme="light"] .headerSteps .stepDot span {
+  width: 20px;
+  height: 20px;
+  font-size: 10.5px;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.headerSteps .stepDotActive,
+[data-theme="light"] .headerSteps .stepDotActive {
+  opacity: 1;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.headerSteps .stepDotActive span,
+[data-theme="light"] .headerSteps .stepDotActive span {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+@media (max-width: 768px) {
+  .headerSteps { gap: 2px; padding: 3px; }
+  .headerSteps .stepDot,
+  [data-theme="light"] .headerSteps .stepDot { padding: 4px; }
+  /* Numbers only on phones; the current step keeps its word. */
+  .headerSteps .stepDot em { display: none; }
+  .headerSteps .stepDotActive { padding-right: 10px; }
+  .headerSteps .stepDotActive em { display: inline; }
+}
+
+/* The recording stage = title banner + roster + camera + controls,
+   sized to exactly one screen. 1.6rem = the page's 24px top padding
+   (after px→rem), mirrored below so the stage ends a gap above the
+   bottom edge. The camera area takes whatever height is left. */
+.sessionStage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: calc(100dvh - 3.2rem);
+  min-height: 30rem;
+}
+.sessionStage > header { margin-bottom: 0; flex: none; }
+.sessionStage .recordLayout { flex: 1; min-height: 0; }
+.sessionStage .rosterColumn { min-height: 0; }
+.sessionStage .rosterColumnList { flex: 1; min-height: 0; max-height: none; }
+/* Even inner margin on every side, like the Roster bubble — the
+   dropdown row used to sit flush against the bubble's top edge. */
+.sessionStage .cameraColumn { min-height: 0; padding: 12px; gap: 12px; }
+/* Long names fit the thinner roster. */
+.sessionStage .rosterColumnName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sessionStage .cameraGrid {
+  flex: 1;
+  min-height: 0;
+  grid-auto-rows: minmax(0, 1fr);
+}
+.sessionStage .cameraGrid .cameraFrame {
+  aspect-ratio: auto;
+  height: 100%;
+  min-height: 0;
+}
+.sessionStage .cameraColumn > .cameraFrame {
+  flex: 1;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+/* Whole frame visible (letterboxed) now that the tile's shape follows
+   the screen rather than 16:9. */
+.sessionStage .cameraVideo,
+.sessionStage .cameraDelayedCanvas { object-fit: contain; }
+
+/* Stacked layout (narrow tablets / phones): natural heights again, the
+   stage still fills at least the screen so the recorded list starts
+   below the fold. 68px = the phone bottom bar. */
+@media (max-width: 800px) {
+  .sessionStage {
+    height: auto;
+    min-height: calc(100dvh - 2.4rem - 68px - env(safe-area-inset-bottom));
+  }
+  /* Bubbles keep their natural height (no empty stretch under the
+     controls); any spare height sits below them, above the fold. */
+  .sessionStage .recordLayout { flex: none; }
+  .sessionStage .rosterColumnList { max-height: 220px; }
+  .sessionStage .cameraGrid { flex: none; }
+  .sessionStage .cameraGrid .cameraFrame,
+  .sessionStage .cameraColumn > .cameraFrame {
+    flex: none;
+    height: auto;
+    aspect-ratio: 16 / 9;
+  }
+}
+
+/* ── Recorded this session ── */
+/* Extra top margin (on top of the page's 12px gap) so the list starts
+   right at the bottom edge of the screen, fully below the fold. */
+.sessionClips { margin-top: 0.8rem; scroll-margin-top: 16px; }
+.sessionClipList { display: flex; flex-direction: column; gap: 8px; }
+.sessionClipRow {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 14px 10px 10px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.03);
+}
+[data-theme="light"] .sessionClipRow {
+  border-color: rgba(0, 0, 0, 0.10);
+  background: rgba(255, 255, 255, 0.55);
+}
+.sessionClipRowDiscarded { opacity: 0.55; }
+.sessionClipThumb {
+  position: relative;
+  display: block;
+  width: 176px;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  cursor: pointer;
+}
+.sessionClipThumb video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+}
+.sessionClipPlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.22);
+  transition: background 0.15s ease;
+}
+.sessionClipPlay svg {
+  width: 34px;
+  height: 34px;
+  padding: 8px 7px 8px 9px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.7);
+  transition: transform 0.15s ease;
+}
+.sessionClipThumb:hover .sessionClipPlay { background: rgba(0, 0, 0, 0.08); }
+.sessionClipThumb:hover .sessionClipPlay svg { transform: scale(1.08); }
+.sessionClipDur,
+.sessionClipAngles {
+  position: absolute;
+  bottom: 6px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.68);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.sessionClipDur { right: 6px; }
+.sessionClipAngles { left: 6px; text-transform: uppercase; }
+.sessionClipInfo { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sessionClipName {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sessionClipMeta {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sessionClipActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.sessionClipActions .primaryBtn,
+.sessionClipActions .secondaryBtn { padding: 9px 16px; }
+/* Save = solid accent (the pale-blue primary washed out on the light
+   rows); the disabled "Saving… n%" state keeps it, a little faded. */
+.sessionClipActions .primaryBtn,
+[data-theme="light"] .sessionClipActions .primaryBtn,
+.sessionClipActions .primaryBtn:disabled,
+[data-theme="light"] .sessionClipActions .primaryBtn:disabled {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.sessionClipActions .primaryBtn:hover:not(:disabled) {
+  background: var(--accent);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+}
+.sessionClipActions .primaryBtn:disabled { opacity: 0.7; cursor: progress; }
+@media (max-width: 640px) {
+  .sessionClipRow {
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 6px 12px;
+    padding: 8px;
+  }
+  .sessionClipThumb { width: 120px; }
+  .sessionClipActions { grid-column: 1 / -1; }
+  .sessionClipActions .primaryBtn,
+  .sessionClipActions .secondaryBtn { flex: 1; justify-content: center; }
+}
+
+/* ── Recording toolbar ──────────────────────────────────────────
+   One line above the video, left → right:
+     Athlete · Start/Stop Video · Practice · Cameras · End Session
+   Sized off the camera bubble's own width (container query) since the
+   roster beside it and the auto-hiding rail change what's left. Wide:
+   one line with the PRACTICE / CAMERAS words. Medium: one line, words
+   dropped. Narrow: two lines. Phone: three. */
+.sessionStage .cameraColumn { container-type: inline-size; }
+.stageToolbar {
+  flex: none;
+  display: grid;
+  grid-template-columns:
+    minmax(110px, 240px) auto minmax(170px, 190px) minmax(190px, 1fr) auto;
+  grid-template-areas: "athlete start practice cameras end";
+  align-items: stretch;
+  gap: 10px;
+}
+.stageToolbarNoPractice {
+  grid-template-columns: minmax(110px, 240px) auto minmax(190px, 1fr) auto;
+  grid-template-areas: "athlete start cameras end";
+}
+.stageAthlete { grid-area: athlete; }
+.stageStartBtn { grid-area: start; }
+.stagePractice { grid-area: practice; }
+.stageCameras { grid-area: cameras; }
+.stageEndBtn { grid-area: end; }
+
+.stageAthlete {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 4px;
+}
+.stageAthleteName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.stageAthleteName.ddPlaceholder { font-size: 14px; font-weight: 500; letter-spacing: 0; }
+
+/* Buttons match the dropdown triggers' 42px height + 12px corners. */
+.stageBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 18px;
+  border-radius: 12px;
+  white-space: nowrap;
+}
+/* Start and Stop share one width (rem, so it scales with the text) —
+   otherwise pressing it would nudge the dropdowns sideways. */
+.stageStartBtn { min-width: 9.8rem; }
+/* Start = solid accent (the pale-blue primary washes out on light);
+   Stop = solid red so the recording state reads from across the cage. */
+.stageToolbar .primaryBtn.stageStartBtn:not(:disabled),
+[data-theme="light"] .stageToolbar .primaryBtn.stageStartBtn:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.stageToolbar .primaryBtn.stageStartBtn:hover:not(:disabled) {
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+}
+.stageToolbar .dangerBtn.stageStartBtn {
+  background: #c8434f;
+  border-color: #c8434f;
+  color: #fff;
+}
+.stageToolbar .dangerBtn.stageStartBtn:hover { background: #b73a46; }
+
+@container (max-width: 900px) {
+  .stageToolbar {
+    grid-template-columns:
+      minmax(100px, 170px) auto minmax(110px, 140px) minmax(140px, 1fr) auto;
+    gap: 8px;
+  }
+  .stageToolbarNoPractice {
+    grid-template-columns: minmax(100px, 170px) auto minmax(140px, 1fr) auto;
+  }
+  .stageToolbar .stageDdLabel { display: none; }
+  .stageBtn { padding: 0 14px; }
+}
+@container (max-width: 700px) {
+  /* Two lines: name + buttons, then the two dropdowns, half each. Four
+     equal columns, so Start/Stop already has a fixed width. */
+  .stageToolbar,
+  .stageToolbarNoPractice {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .stageStartBtn { min-width: 0; }
+  .stageToolbar {
+    grid-template-areas:
+      "athlete athlete start end"
+      "practice practice cameras cameras";
+  }
+  .stageToolbarNoPractice {
+    grid-template-areas:
+      "athlete athlete start end"
+      "cameras cameras cameras cameras";
+  }
+}
+@container (max-width: 480px) {
+  /* Phone: name, then Start | End, then Practice | Cameras. */
+  .stageToolbar,
+  .stageToolbarNoPractice {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "athlete athlete"
+      "start end"
+      "practice cameras";
+  }
+  .stageToolbarNoPractice {
+    grid-template-areas:
+      "athlete athlete"
+      "start end"
+      "cameras cameras";
+  }
+  .stageAthlete { min-height: 28px; }
+}
+.stageDdTrigger {
+  min-height: 42px;
+  padding: 6px 12px;
+  gap: 10px;
+}
+.stageDdLabel {
+  flex: none;
+  padding-right: 10px;
+  border-right: 1px solid rgba(127, 127, 127, 0.35);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.stageDdTrigger .ddValue { font-size: 13.5px; }
+.stageDdCount {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.ddHint {
+  padding: 2px 6px 4px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.ddOption:disabled { opacity: 0.45; cursor: not-allowed; }
+.ddOption:disabled:hover { background: transparent; }
