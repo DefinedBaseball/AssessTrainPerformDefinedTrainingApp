@@ -9,6 +9,7 @@ import {
   BATTED_BALL_SKIP, BATTED_BALL_SOURCES, TM_FIELDS, aggregateDaily, cleanDataSet, metricLabel, pitchTypeLabel, tmPitchValue,
   type DataSetColumn, type DataSetRow,
 } from './player-data';
+import { isPossiblePoi } from '../uploads/parsers/hittrax-poi-parser';
 
 export { aggregateDaily } from './player-data';
 
@@ -160,12 +161,21 @@ export class AnalyticsService {
       return out;
     }
     if (s.source === BATTED_SOURCE) {
+      const isPoi = s.metricType === 'poi_depth';
       const rows = await this.prisma.metric.findMany({
         where: { playerId: { in: playerIds }, source: { in: BATTED_BALL_SOURCES }, metricType: s.metricType, ...(dateFilter ? { recordedAt: dateFilter } : {}) },
         orderBy: { recordedAt: 'asc' },
-        select: { playerId: true, recordedAt: true, value: true },
+        select: { playerId: true, recordedAt: true, value: true, ...(isPoi ? { rawData: true } : {}) },
       });
-      return rows.map((r) => ({ playerId: r.playerId, date: r.recordedAt, value: r.value }));
+      /* Contact points HitTrax got wrong (saved before uploads started
+         dropping them) would wreck a depth average -- leave them out. */
+      const kept = isPoi ? rows.filter((r: any) => {
+        let raw: any = null;
+        try { raw = r.rawData ? JSON.parse(r.rawData) : null; } catch { raw = null; }
+        const n = (v: unknown) => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null);
+        return isPossiblePoi(r.value, n(raw?.x), n(raw?.y));
+      }) : rows;
+      return kept.map((r) => ({ playerId: r.playerId, date: r.recordedAt, value: r.value }));
     }
     if (s.source === REPORTS_SOURCE) {
       const rows = await this.prisma.metric.findMany({

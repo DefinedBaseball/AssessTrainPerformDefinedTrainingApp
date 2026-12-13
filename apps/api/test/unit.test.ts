@@ -14,7 +14,7 @@ import { BlastMotionParser } from '../src/modules/uploads/parsers/blast-motion-p
 import { TrackmanParser } from '../src/modules/uploads/parsers/trackman-parser';
 import { parseFtIn, parseTilt, alignDots, buildColorMap, parsePitchTable, readTrackmanCharts, PdfPage } from '../src/modules/uploads/parsers/trackman-pdf-pitches';
 import { HitTraxParser } from '../src/modules/uploads/parsers/hittrax-parser';
-import { HitTraxPoiParser } from '../src/modules/uploads/parsers/hittrax-poi-parser';
+import { HitTraxPoiParser, isPossiblePoi } from '../src/modules/uploads/parsers/hittrax-poi-parser';
 import { SendLimiter } from '../src/modules/auth/send-limiter';
 import { parseMoveSession, sessionLocalDay, localDate, mergeMoveSession, isMoveFileUrl, parseMovePath } from '../src/modules/integrations/move/move-session';
 import { isMoveOnly, pickReportForDay } from '../src/modules/integrations/move/move.processor';
@@ -292,6 +292,22 @@ async function hittraxParserTests() {
     const a = new HitTraxParser().parse(HITTRAX_ROWS, new Date('2026-11-03')).success.find((m) => m.metricType === 'poi_depth')!;
     const b = new HitTraxPoiParser().parse(HITTRAX_ROWS, new Date('2026-11-03')).success[0];
     assertEqual(JSON.stringify([a.value, a.rawData, a.recordedAt.getTime()]), JSON.stringify([b.value, b.rawData, b.recordedAt.getTime()]), 'same reading');
+  });
+
+  await test('HitTrax contact point that cannot be real is dropped, the swing is kept', () => {
+    /* Real row from a 2026-12-10 export: POI Z -121.85 (139" behind the
+       plate) with the ball 25" below the ground; EV / LA / Dist are fine. */
+    const bad = { ...HITTRAX_ROWS[0], 'Velo': '82.1', 'LA': '23.3', 'Dist': '274', 'Res': 'F8', 'POI X': '-4.31', 'POI Y': '-25.11', 'POI Z': '-121.85' };
+    for (const parser of [new HitTraxParser(), new HitTraxPoiParser()]) {
+      const out = parser.parse([bad], new Date('2026-12-10'));
+      assert(!out.success.some((m) => m.metricType === 'poi_depth'), `${parser.source}: no POI point`);
+    }
+    const kept = new HitTraxParser().parse([bad], new Date('2026-12-10')).success;
+    assertEqual(kept.find((m) => m.metricType === 'max_exit_velo')?.value, 82.1, 'exit velo still saved');
+    assert(isPossiblePoi(9.06, 0.54, 24.14), 'a normal contact passes');
+    assert(!isPossiblePoi(-5500, 0, 20), '5,500" behind the plate fails');
+    assert(!isPossiblePoi(10, 0, -25), 'below the ground fails');
+    assert(!isPossiblePoi(10, 80, 20), 'far off to the side fails');
   });
 
   await test('HitTrax export without POI columns still parses (no POI points)', () => {

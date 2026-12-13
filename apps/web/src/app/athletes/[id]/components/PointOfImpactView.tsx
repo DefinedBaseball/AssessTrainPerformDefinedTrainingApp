@@ -71,8 +71,25 @@ function resultKind(res: string | null): ResultKind {
   return 'out';
 }
 
-function toSwings(rows: any[]): Swing[] {
+/* Where a real contact point can be (inches). HitTrax now and then exports a
+   contact point that can't be real while the rest of the swing reads
+   normally -- seen: 122" and 139" behind the plate with the ball 25" BELOW
+   the ground, and one 5,500" behind the plate, which stretched this chart
+   hundreds of bands deep. Uploads stop saving them (the API's
+   hittrax-poi-parser POI_LIMITS, keep the two the same); this drops any
+   saved before that. Real contacts sit between 25" behind and 40" in front
+   of the plate, 0-67" off the ground, so the limits leave plenty of room. */
+const POI_LIMITS = { depthMin: -48, depthMax: 72, sideMax: 48, heightMin: -6, heightMax: 96 } as const;
+function isPossiblePoi(depth: number, x: number, y: number | null): boolean {
+  if (depth < POI_LIMITS.depthMin || depth > POI_LIMITS.depthMax) return false;
+  if (Math.abs(x) > POI_LIMITS.sideMax) return false;
+  if (y != null && (y < POI_LIMITS.heightMin || y > POI_LIMITS.heightMax)) return false;
+  return true;
+}
+
+function toSwings(rows: any[]): { swings: Swing[]; impossible: number } {
   const out: Swing[] = [];
+  let impossible = 0;
   /* The same export uploaded to both cards gives identical readings (the
      server reads a swing the same way for both), so a swing whose contact
      point AND exit velo match one already seen is the same ball -- skip it.
@@ -84,11 +101,13 @@ function toSwings(rows: any[]): Swing[] {
     let raw: any = {};
     try { raw = r.rawData ? JSON.parse(r.rawData) : {}; } catch { /* ignore */ }
     const x = Number(raw.x);
+    const y = raw.y == null || raw.y === '' ? null : Number(raw.y);
     const velo = Number(raw.velo);
     if (!Number.isFinite(r.value) || !Number.isFinite(x)) continue;
     const key = `${raw.x}|${raw.y}|${raw.z}|${raw.velo}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (!isPossiblePoi(r.value, x, y != null && Number.isFinite(y) ? y : null)) { impossible++; continue; }
     out.push({
       depth: r.value,
       x,
@@ -98,7 +117,7 @@ function toSwings(rows: any[]): Swing[] {
       kind: resultKind(raw.res ?? null),
     });
   }
-  return out;
+  return { swings: out, impossible };
 }
 
 /* ── Figure geometry (SVG units; 1 unit ≈ 1 px at the 330-wide cap) ── */
@@ -128,6 +147,8 @@ export function PointOfImpactView({
   onEmptyChange?: (empty: boolean) => void;
 }) {
   const [swings, setSwings] = useState<Swing[]>([]);
+  /** Contact points left out because they can't be real (isPossiblePoi). */
+  const [impossible, setImpossible] = useState(0);
   const [loading, setLoading] = useState(true);
   const htKey = hittraxUploadIds.join(',');
   const poiKey = poiUploadIds.join(',');
@@ -137,6 +158,7 @@ export function PointOfImpactView({
     let cancelled = false;
     if (!htKey && !poiKey) {
       setSwings([]);
+      setImpossible(0);
       setLoading(false);
       return;
     }
@@ -146,7 +168,9 @@ export function PointOfImpactView({
       : Promise.resolve([] as any[]));
     Promise.all([read('HITTRAX', htKey), read('HITTRAX_POI', poiKey)]).then(([fromHitTrax, fromPoiCard]) => {
       if (cancelled) return;
-      setSwings(toSwings([...fromHitTrax, ...fromPoiCard]));
+      const got = toSwings([...fromHitTrax, ...fromPoiCard]);
+      setSwings(got.swings);
+      setImpossible(got.impossible);
       setLoading(false);
     });
     return () => { cancelled = true; };
@@ -213,6 +237,14 @@ export function PointOfImpactView({
             {fair.length} fair / {swings.length} {swings.length === 1 ? 'contact' : 'contacts'}
           </span>
         </span>
+        {impossible > 0 && (
+          <span
+            style={{ fontSize: rem(9.5), color: 'var(--text-muted)' }}
+            title={`HitTrax recorded ${impossible === 1 ? 'a contact point' : `${impossible} contact points`} in a place a ball can't be hit (far behind the plate or below the ground), so ${impossible === 1 ? "it isn't" : "they aren't"} drawn. The rest of ${impossible === 1 ? 'that swing' : 'those swings'} — exit velo, launch angle, distance — still count${impossible === 1 ? 's' : ''}.`}
+          >
+            {impossible} bad {impossible === 1 ? 'reading' : 'readings'} left out
+          </span>
+        )}
       </div>
 
       {/* Chart + legend sit centred in whatever height the bubble has

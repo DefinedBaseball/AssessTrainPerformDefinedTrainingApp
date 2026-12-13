@@ -43,6 +43,23 @@ function num(row: Record<string, string>, key: string): number | null {
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
+/* Where a real contact point can be (inches). HitTrax now and then exports a
+   contact point that can't be real while the rest of the row -- exit velo,
+   launch angle, distance -- reads normally. Seen: 122" and 139" behind the
+   plate with the ball 25" BELOW the ground, and one 5,500" behind the plate.
+   Real contacts in every export on file sit between 25" behind and 40" in
+   front of the plate's front edge, 0-67" off the ground, so these limits
+   leave plenty of room. Kept the same in the web app's PointOfImpactView. */
+export const POI_LIMITS = { depthMin: -48, depthMax: 72, sideMax: 48, heightMin: -6, heightMax: 96 } as const;
+
+/** False for a contact point that can't be real (see POI_LIMITS). */
+export function isPossiblePoi(depth: number, x: number | null = null, y: number | null = null): boolean {
+  if (!Number.isFinite(depth) || depth < POI_LIMITS.depthMin || depth > POI_LIMITS.depthMax) return false;
+  if (x != null && Math.abs(x) > POI_LIMITS.sideMax) return false;
+  if (y != null && (y < POI_LIMITS.heightMin || y > POI_LIMITS.heightMax)) return false;
+  return true;
+}
+
 /** True when an export has the Point of Impact columns at all. */
 export function hasPoiColumns(rows: Record<string, string>[]): boolean {
   const headers = rows.length ? Object.keys(rows[0]).map((h) => h.toLowerCase().trim()) : [];
@@ -51,10 +68,12 @@ export function hasPoiColumns(rows: Record<string, string>[]): boolean {
 
 /**
  * One batted ball's Point of Impact from a HitTrax export row, or null when
- * the row has no contact (takes / misses come through with Velo 0) or no
- * POI columns. Shared by this parser and the regular HitTrax parser so both
- * cards read a swing identically -- the chart relies on that to drop a swing
- * found in both.
+ * the row has no contact (takes / misses come through with Velo 0), no POI
+ * columns, or a contact point that can't be real (isPossiblePoi -- only the
+ * contact point is dropped; the regular parser still saves the swing's exit
+ * velo, launch angle etc.). Shared by this parser and the regular HitTrax
+ * parser so both cards read a swing identically -- the chart relies on that
+ * to drop a swing found in both.
  */
 export function poiFromRow(row: Record<string, string>): { depth: number; rawData: Record<string, unknown> } | null {
   const velo = num(row, 'velo');
@@ -63,10 +82,12 @@ export function poiFromRow(row: Record<string, string>): { depth: number; rawDat
   const z = num(row, 'poi z');
   if (velo == null || velo === 0 || x == null || z == null) return null;
   if (x === 0 && z === 0 && (y == null || y === 0)) return null;
+  const depth = round(z - PLATE_DEPTH_IN);
+  if (!isPossiblePoi(depth, x, y)) return null;
   const zoneNum = parseInt((cell(row, 'strike zone') || '').trim(), 10);
   const bats = (cell(row, 'batting') || '').trim().toUpperCase();
   return {
-    depth: round(z - PLATE_DEPTH_IN),
+    depth,
     rawData: {
       type: 'poi',
       x: round(x),
