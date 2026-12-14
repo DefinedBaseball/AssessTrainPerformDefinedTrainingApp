@@ -37,6 +37,7 @@ import { IntegrationsModule } from './modules/integrations/integrations.module';
 import { HitTraxModule } from './modules/hittrax/hittrax.module';
 import { LiftingModule } from './modules/lifting/lifting.module';
 import { StudiesModule } from './modules/studies/studies.module';
+import { PlayerDataModule } from './modules/player-data/player-data.module';
 
 @Module({
   imports: [
@@ -96,6 +97,7 @@ import { StudiesModule } from './modules/studies/studies.module';
     HitTraxModule,
     LiftingModule,
     StudiesModule,
+    PlayerDataModule,
   ],
   providers: [
     /* Keyed on the real visitor -- see ClientIpThrottlerGuard. */

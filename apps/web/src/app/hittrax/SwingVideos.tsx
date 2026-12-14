@@ -181,6 +181,8 @@ export interface BuiltReel {
   title: string;
   /** Rows whose clip couldn't be read (e.g. HitTrax still writing it) — left out. */
   skipped: number[];
+  /** Where each joined swing starts, in seconds (the order of the kept rows). */
+  starts: number[];
 }
 
 /** Read the clips and join them (no re-encode) into one half-speed MP4.
@@ -206,7 +208,7 @@ export async function buildReel(
   if (!good.length) throw new Error(list.length === 1 ? 'its clip couldn’t be read' : 'none of its clips could be read');
   const title = titleFor(good.length);
   const reel = joinClips(good, { slow: REEL_SLOW });
-  return { file: new File([reel.bytes as BlobPart], `${title}.mp4`, { type: 'video/mp4' }), title, skipped };
+  return { file: new File([reel.bytes as BlobPart], `${title}.mp4`, { type: 'video/mp4' }), title, skipped, starts: reel.starts };
 }
 
 /** "row 34's clip couldn't be read and was left out" */

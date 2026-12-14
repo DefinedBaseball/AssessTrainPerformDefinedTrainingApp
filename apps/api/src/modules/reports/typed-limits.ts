@@ -11,7 +11,8 @@
    ───────────────────────────────────────────────────────────────────────── */
 import { METRIC_LIMITS, describeRange } from '../../common/metric-limits';
 
-type Field = { path: string[]; metric: string; label: string };
+export type TypedField = { path: string[]; metric: string; label: string };
+type Field = TypedField;
 
 const f = (path: string, metric: string, label: string): Field => ({ path: path.split('.'), metric, label });
 
@@ -66,7 +67,9 @@ const defense = (root: string, velo: string): Field[] => [
   f(`${root}.manualSnapshot.range.secondary`, 'sprint_10', '10 Yard Sprint'),
 ];
 
-const FIELDS: Record<string, Field[]> = {
+/** Every typed number a report can carry, by report type (Data -> Player Data
+ *  lists them too). */
+export const FIELDS: Record<string, Field[]> = {
   HITTING,
   PITCHING,
   CATCHING: [
@@ -82,7 +85,7 @@ const FIELDS: Record<string, Field[]> = {
   ],
 };
 
-function at(obj: any, path: string[]): unknown {
+export function at(obj: any, path: string[]): unknown {
   let cur = obj;
   for (const k of path) {
     if (cur == null || typeof cur !== 'object') return undefined;
@@ -92,7 +95,7 @@ function at(obj: any, path: string[]): unknown {
 }
 
 /** A typed box as a number, or null when blank / not a number. */
-function typedNumber(v: unknown): number | null {
+export function typedNumber(v: unknown): number | null {
   if (v == null || (typeof v === 'string' && v.trim() === '')) return null;
   const n = typeof v === 'number' ? v : Number(String(v).trim());
   return Number.isFinite(n) ? n : null;

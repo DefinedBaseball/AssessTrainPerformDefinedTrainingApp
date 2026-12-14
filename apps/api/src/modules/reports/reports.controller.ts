@@ -85,7 +85,7 @@ export class ReportsController {
   async attachVideo(
     @Request() req: AuthenticatedRequest,
     @Param('id') id: string,
-    @Body() dto: { id: string; name: string; size: number; url?: string | null; section?: 'swing' | 'decision' },
+    @Body() dto: { id: string; name: string; size: number; url?: string | null; section?: 'swing' | 'decision'; hittrax?: { captureId?: unknown; rows?: unknown } | null },
   ) {
     /* The athlete gets the report back too -- without the coach-only notes. */
     const report = await this.reportsService.attachVideo(id, dto, req.user);

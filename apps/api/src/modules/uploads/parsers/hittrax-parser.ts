@@ -103,6 +103,8 @@ export class HitTraxParser implements VendorParser {
          the Point of Impact chart too. */
       poi: ReturnType<typeof poiFromRow>;
       date: Date;                   // shared by every metric this row emits
+      /** The whole CSV row (kept on the EV row: Data -> Player Data shows it). */
+      row: Record<string, string>;
     };
     const perRow: PerRow[] = [];
 
@@ -185,6 +187,7 @@ export class HitTraxParser implements VendorParser {
         zone,
         poi: poiFromRow(row),
         date: stamp,
+        row: Object.fromEntries(Object.entries(row).map(([k, v]) => [k.trim(), typeof v === 'string' ? v.trim() : String(v ?? '')])),
       });
     }
 
@@ -222,7 +225,7 @@ export class HitTraxParser implements VendorParser {
         value: round(r.velo),
         unit: 'mph',
         recordedAt: r.date,
-        rawData: { type: 'session_summary' },
+        rawData: { type: 'session_summary', row: r.row },
       });
       if (r.la != null) {
         success.push({

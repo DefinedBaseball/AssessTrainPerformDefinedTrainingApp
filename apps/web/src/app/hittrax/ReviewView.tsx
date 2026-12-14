@@ -196,7 +196,13 @@ export function ReviewView({
       const asPicked = picked || list.some((r) => !top.includes(r));
       try {
         const built = await buildReel(list, videos.clips, (k) => reelTitle(k, capture.startedAt, asPicked));
-        out.push({ file: built.file, playerId: s.playerId, title: built.title, category: 'HITTING', section: 'swing', reportId: s.reportId });
+        /* Which swings the video holds, in order (Data -> Player Data lists
+           it beside each one, starting at that swing). */
+        const rows = list.filter((r) => !built.skipped.includes(r.n)).map((r) => r.n);
+        out.push({
+          file: built.file, playerId: s.playerId, title: built.title, category: 'HITTING', section: 'swing', reportId: s.reportId,
+          hittrax: { captureId: capture.id, rows, starts: built.starts },
+        });
         if (built.skipped.length) notes.push(`${who}: ${skippedNote(built.skipped)}`);
       } catch (e) {
         notes.push(`${who}: no video — ${(e as Error).message || e}`);

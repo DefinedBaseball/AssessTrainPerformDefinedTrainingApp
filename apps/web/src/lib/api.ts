@@ -1920,7 +1920,11 @@ export async function mergeReportContent(
 /** Attach one uploaded clip to a report (server-side append; idempotent). */
 export async function attachReportVideo(
   reportId: string,
-  entry: { id: string; name: string; size: number; url?: string | null; section?: 'swing' | 'decision' },
+  entry: {
+    id: string; name: string; size: number; url?: string | null; section?: 'swing' | 'decision';
+    /** HitTrax video: capture + CSV row numbers it joins, in order. */
+    hittrax?: { captureId: string; rows: number[]; starts?: number[] };
+  },
 ) {
   return request<any>(`/reports/${reportId}/videos`, {
     method: 'POST',
@@ -3892,3 +3896,61 @@ export function getHitTraxReview(id: string) {
 export function saveHitTraxCapture(id: string, rows: { n: number; playerId: string | null }[]) {
   return request<{ ok: true; saved: HitTraxSavedAthlete[] }>(`/hittrax/captures/${id}/save`, { method: 'POST', body: JSON.stringify({ rows }) });
 }
+
+/* ── Data -> Player Data ─────────────────────────────────────────────── */
+
+export type PlayerDataSection = 'PITCHING' | 'HITTING' | 'CATCHING' | 'INFIELD' | 'OUTFIELD' | 'SPEED' | 'OTHER';
+export type PlayerDataCell = string | number | null;
+export type PlayerDataRef =
+  | { kind: 'metrics'; ids: string[] }
+  | { kind: 'typed'; reportId: string; block: string; check: string }
+  | { kind: 'box'; reportId: string; path: string; list: 'attempts' | 'csvAttempts'; index: number; value: number }
+  | { kind: 'move'; reportId: string; sessionId: string; catchId: string }
+  | { kind: 'armThrow'; reportId: string; root: 'infieldAssessment' | 'outfieldAssessment'; index: number; value: number };
+export interface PlayerDataVideo { id?: string; url?: string; title: string; startSec?: number }
+export interface PlayerDataPoint {
+  ref: PlayerDataRef;
+  at: string | null;
+  report: { id: string; title: string } | null;
+  session: string | null;
+  cells: Record<string, PlayerDataCell>;
+  videos: PlayerDataVideo[];
+  label: string;
+  warn?: string;
+}
+export interface PlayerDataTable {
+  key: string;
+  section: PlayerDataSection;
+  title: string;
+  note?: string;
+  columns: { key: string; label: string; numeric: boolean }[];
+  points: PlayerDataPoint[];
+}
+export interface PlayerDataResult { player: { id: string; name: string }; tables: PlayerDataTable[]; deleted: number }
+export interface DeletedDataPoint {
+  id: string;
+  section: PlayerDataSection;
+  tableKey: string;
+  label: string;
+  at: string | null;
+  deletedAt: string;
+  deletedByName: string | null;
+  expiresAt: string;
+}
+
+export async function getPlayerData(playerId: string) {
+  return request<PlayerDataResult>(`/player-data/${encodeURIComponent(playerId)}`);
+}
+export async function deletePlayerDataPoint(playerId: string, ref: PlayerDataRef) {
+  return request<{ ok: true; deletedId: string }>(`/player-data/${encodeURIComponent(playerId)}/delete`, {
+    method: 'POST',
+    body: JSON.stringify({ ref }),
+  });
+}
+export async function getDeletedDataPoints(playerId: string) {
+  return request<DeletedDataPoint[]>(`/player-data/${encodeURIComponent(playerId)}/deleted`);
+}
+export async function restoreDataPoint(id: string) {
+  return request<{ ok: true }>(`/player-data/deleted/${encodeURIComponent(id)}/restore`, { method: 'POST' });
+}
+

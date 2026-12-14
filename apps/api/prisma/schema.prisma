@@ -261,6 +261,7 @@ model Player {
   // Parent logins linked to this athlete (see Parent / ParentLink).
   parentLinks        ParentLink[]
   parentLinkRequests ParentLinkRequest[]
+  deletedDataPoints  DeletedDataPoint[]
 
   @@index([athleteCode])
 }
@@ -1572,4 +1573,24 @@ model HitTraxCapturePitch {
 
   @@unique([captureId, localId])
   @@index([captureId, at])
+}
+
+/// Data -> Player Data: a data point a coach deleted (a pitch, a swing, a
+/// typed number ...). Kept 30 days so it can be restored, then purged.
+/// `payload` = how to put it back: { type: 'metrics', rows } (the Metric rows
+/// as they were) or { type: 'content', reportId, undo } (the report edit).
+model DeletedDataPoint {
+  id            String   @id @default(uuid())
+  playerId      String
+  player        Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  section       String // PITCHING | HITTING | CATCHING | INFIELD | OUTFIELD | SPEED | OTHER
+  tableKey      String // the Player Data table it was in (TRACKMAN, HITTRAX ...)
+  label         String // "HitTrax swing · 95.2 mph · Dec 3, 2026"
+  payload       String
+  deletedById   String?
+  deletedByName String?
+  deletedAt     DateTime @default(now())
+
+  @@index([playerId, deletedAt])
+  @@index([deletedAt])
 }

@@ -1111,3 +1111,82 @@
 .dsTable th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .dsTable td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .dsTable tr:last-child td { border-bottom: none; }
+
+/* ── Data -> Player Data ───────────────────────────────────────────────── */
+.pdControls { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-end; }
+.pdPicker { position: relative; width: 320px; max-width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.pdLabel { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
+.pdMatches {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 30; margin-top: 4px;
+  max-height: 300px; overflow: auto; padding: 4px;
+  background: #1f2024; border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+[data-theme="light"] .pdMatches { background: #e4e4e4; }
+.pdMatch {
+  display: block; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: 7px;
+  background: none; color: var(--text); font-size: 13px; cursor: pointer;
+}
+.pdMatch:hover, .pdMatch[aria-selected="true"] { background: rgba(127, 127, 127, 0.18); }
+.pdMuted { color: var(--muted); font-weight: 500; }
+.pdCheck { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text); padding-bottom: 9px; cursor: pointer; }
+
+.pdTableWrap {
+  --pd-bg: #1a1b1e;
+  overflow: auto; max-height: 70vh;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--pd-bg);
+}
+[data-theme="light"] .pdTableWrap { --pd-bg: #d4d4d4; }
+.pdTable { border-collapse: separate; border-spacing: 0; font-size: 12px; width: max-content; min-width: 100%; }
+.pdTable th {
+  position: sticky; top: 0; z-index: 2; background: var(--pd-bg);
+  text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted);
+  padding: 6px 8px 4px; border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+.pdTable .pdFilterRow th { top: 27px; padding: 4px 6px 6px; text-transform: none; }
+.pdTable td { padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; color: var(--text); vertical-align: middle; }
+.pdTable tbody tr:last-child td { border-bottom: none; }
+/* An overlay image, so the sticky Delete column keeps its solid colour. */
+.pdTable tbody tr:hover td { background-image: linear-gradient(rgba(127, 127, 127, 0.1), rgba(127, 127, 127, 0.1)); }
+.pdNum { text-align: right; font-variant-numeric: tabular-nums; }
+.pdTable th.pdNum .pdSort { text-align: right; }
+.pdSort {
+  background: none; border: 0; padding: 0; color: inherit; font: inherit; letter-spacing: inherit;
+  text-transform: inherit; cursor: pointer; width: 100%; text-align: left;
+}
+.pdSort:hover { color: var(--text); }
+.pdFilter {
+  width: 100%; min-width: 64px; box-sizing: border-box; font-size: 11px; padding: 4px 6px;
+  border-radius: 6px; border: 1px solid var(--border); background: rgba(127, 127, 127, 0.08); color: var(--text);
+}
+.pdFilter:focus { outline: none; border-color: var(--accent); }
+.pdActions { position: sticky; right: 0; z-index: 1; background-color: var(--pd-bg); text-align: right; box-shadow: -1px 0 0 var(--border); }
+.pdTable th.pdActions { z-index: 3; }
+.pdWarn td:first-child { box-shadow: inset 3px 0 0 #e5484d; }
+.pdWarnIcon { color: #e5484d; cursor: help; }
+.pdDelete {
+  display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 26px;
+  background: none; border: 1px solid transparent; border-radius: 6px; color: var(--muted); cursor: pointer;
+}
+.pdDelete:hover { color: #ff6b6b; border-color: rgba(229, 72, 77, 0.45); background: rgba(229, 72, 77, 0.1); }
+.pdConfirm { display: inline-flex; gap: 4px; align-items: center; }
+.pdYes {
+  background: #e5484d; color: #fff; border: 0; border-radius: 6px; padding: 4px 10px;
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.pdYes:disabled { opacity: 0.6; cursor: wait; }
+.pdIconBtn { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 13px; padding: 4px 6px; border-radius: 6px; }
+.pdIconBtn:hover { color: var(--text); }
+.pdVideoBtn {
+  background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+  padding: 2px 8px; margin-right: 4px; font-size: 11px; cursor: pointer; white-space: nowrap;
+}
+.pdVideoBtn:hover { border-color: var(--accent); }
+.pdToast {
+  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 1000;
+  display: flex; gap: 12px; align-items: center; padding: 10px 14px; font-size: 13px;
+  background: #1f2024; color: var(--text); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+[data-theme="light"] .pdToast { background: #e8e8e8; }

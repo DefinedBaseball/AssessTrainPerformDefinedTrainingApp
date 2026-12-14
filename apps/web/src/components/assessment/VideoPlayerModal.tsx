@@ -21,12 +21,14 @@ interface VideoPlayerModalProps {
   /** Category stamp for narration uploads (e.g. 'HITTING',
    *  'PITCHING', 'CATCHING'). Defaults to 'HITTING'. */
   category?: string;
+  /** Start here (seconds) -- one swing inside a joined HitTrax video. */
+  startAt?: number;
 }
 
 type LoadState = 'loading' | 'ready' | 'error';
 type RecordState = 'idle' | 'starting' | 'recording' | 'uploading' | 'saved' | 'error';
 
-export function VideoPlayerModal({ videoUrl, title, onClose, playerId, category = 'HITTING' }: VideoPlayerModalProps) {
+export function VideoPlayerModal({ videoUrl, title, onClose, playerId, category = 'HITTING', startAt }: VideoPlayerModalProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   /* Track whether the video has loaded enough metadata to play. The bare
@@ -345,7 +347,10 @@ export function VideoPlayerModal({ videoUrl, title, onClose, playerId, category 
                   autoPlay
                   playsInline
                   preload="metadata"
-                  onLoadedMetadata={() => setState('ready')}
+                  onLoadedMetadata={(e) => {
+                    setState('ready');
+                    if (startAt && startAt > 0 && startAt < (e.currentTarget.duration || Infinity)) e.currentTarget.currentTime = startAt;
+                  }}
                   onError={() => setState('error')}
                   style={state === 'error' ? { display: 'none' } : undefined}
                 />

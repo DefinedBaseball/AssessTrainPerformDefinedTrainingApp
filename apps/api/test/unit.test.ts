@@ -39,6 +39,11 @@ import { collegeKey } from '../src/modules/colleges/colleges.service';
 import { NCAA_COLLEGES } from '../src/modules/colleges/ncaa-colleges.data';
 import { isPossibleReading, cleanPitchFields, describeReading, describeRange, withPossible, POSSIBLE_ONLY, keepPossible } from '../src/common/metric-limits';
 import { typedValueProblems } from '../src/modules/reports/typed-limits';
+import {
+  trackmanAggregates, metricTables, contentTables, removeFromContent, restoreToContent, recomputeBox, captureRowFor,
+  tableForRows, BOX_GROUPS, PointConflict, MetricRow, BuildCtx, cleanRef,
+} from '../src/modules/player-data/player-data-build';
+import { pushAggregates } from '../src/modules/uploads/parsers/trackman-pdf-pitches';
 import { extractReportMetrics } from '../src/modules/reports/report-metrics.util';
 import { defaultLiftingConfig, validateLiftingConfig, validateMetrics, LIFTING_CATALOG, mergeCatalog, humanizeMetricKey, humanizeTestCode, validatePlayerIds } from '../src/modules/lifting/lifting-catalog';
 
@@ -1395,6 +1400,317 @@ async function metricLimitsTests() {
   });
 }
 
+// ─── Data -> Player Data ────────────────────────────────────────────────
+
+const emptyCtx = (): BuildCtx => ({ uploads: new Map(), uploadCapture: new Map(), captures: new Map(), swingVideos: new Map() });
+let pdSeq = 0;
+/** Parser output -> the Metric rows the database would hold. */
+function asRows(source: string, parsed: { metricType: string; value: number; unit: string; recordedAt: Date; rawData?: unknown }[], uploadId = 'u1'): MetricRow[] {
+  return parsed.map((m) => ({
+    id: `m${++pdSeq}`, source, metricType: m.metricType, value: m.value, unit: m.unit, recordedAt: m.recordedAt,
+    rawData: m.rawData == null ? null : JSON.stringify(m.rawData), uploadId,
+  }));
+}
+
+async function playerDataTests() {
+  await test('Player Data: TrackMan re-average equals what the parsers wrote (CSV + PDF)', () => {
+    const rows = [
+      { Pitcher: 'Sam Arm', TaggedPitchType: 'Fastball', RelSpeed: '88.4', SpinRate: '2210', HorzBreak: '9.1', InducedVertBreak: '16.2', RelHeight: '5.9', Extension: '6.1' },
+      { Pitcher: 'Sam Arm', TaggedPitchType: 'Fastball', RelSpeed: '90.1', SpinRate: '2290', HorzBreak: '10.4', InducedVertBreak: '17.0', RelHeight: '6.0', Extension: '6.3' },
+      { Pitcher: 'Sam Arm', TaggedPitchType: 'Slider', RelSpeed: '79.5', SpinRate: '2500', HorzBreak: '-4.2', InducedVertBreak: '2.1', RelHeight: '5.8', Extension: '5.9' },
+    ];
+    const out = new TrackmanParser().parse(rows, new Date('2026-12-01'));
+    const written = out.success.filter((m) => m.metricType !== 'trackman_pitch').map((m) => `${m.metricType}=${m.value}`).sort();
+    const pitches = out.success.filter((m) => m.metricType === 'trackman_pitch').map((m) => m.rawData as Record<string, any>);
+    assertEqual(trackmanAggregates(pitches, 'csv').map((a) => `${a.metricType}=${a.value}`).sort().join(), written.join(), 'CSV averages');
+    const pdf: any[] = [];
+    pushAggregates(pdf, pitches, new Date(), 'x');
+    assertEqual(trackmanAggregates(pitches, 'pdf').map((a) => `${a.metricType}=${a.value}`).sort().join(),
+      pdf.map((m) => `${m.metricType}=${m.value}`).sort().join(), 'PDF averages');
+    const fewer = trackmanAggregates(pitches.slice(0, 1).concat(pitches[2]), 'csv');
+    assertEqual(fewer.find((a) => a.metricType === 'fb_max_velo')?.value, 88.4, 'FB max drops with the 90.1 pitch gone');
+  });
+
+  await test('Player Data: TrackMan pitches listed one by one; a summary-only PDF is one session', () => {
+    const real = asRows('TRACKMAN', [
+      { metricType: 'trackman_pitch', value: 88.4, unit: 'mph', recordedAt: new Date('2026-12-01T18:00:00Z'), rawData: { pitchType: 'Fastball', relSpeed: 88.4, pitchNo: 1 } },
+      { metricType: 'trackman_pitch', value: 90.1, unit: 'mph', recordedAt: new Date('2026-12-01T18:00:05Z'), rawData: { pitchType: 'Fastball', relSpeed: 90.1, pitchNo: 2 } },
+      { metricType: 'fb_max_velo', value: 90.1, unit: 'mph', recordedAt: new Date('2026-12-01T18:00:00Z'), rawData: { source: 'trackman_aggregate', pitchCount: 2 } },
+    ], 'csv1');
+    const est = asRows('TRACKMAN', [
+      { metricType: 'trackman_pitch', value: 51, unit: 'mph', recordedAt: new Date('2026-06-13T12:00:00Z'), rawData: { pitchType: 'Fastball', relSpeed: 51, pdfSource: true } },
+      { metricType: 'trackman_pitch', value: 50, unit: 'mph', recordedAt: new Date('2026-06-13T12:00:00Z'), rawData: { pitchType: 'Fastball', relSpeed: 50, pdfSource: true } },
+      { metricType: 'fb_max_velo', value: 51, unit: 'mph', recordedAt: new Date('2026-06-13T12:00:00Z'), rawData: { source: 'trackman_pdf_aggregate', pitchCount: 2 } },
+    ], 'pdf1');
+    const tables = metricTables([...real, ...est], emptyCtx());
+    const tm = tables.find((t) => t.key === 'TRACKMAN')!;
+    assertEqual(tm.points.length, 2, 'two pitches (the average row is not a point)');
+    assertEqual(tm.points[0].cells.Velo, 88.4, 'velo cell');
+    const ses = tables.find((t) => t.key === 'TRACKMAN_SESSION')!;
+    assertEqual(ses.points.length, 1, 'one estimated session');
+    assertEqual((ses.points[0].ref as any).ids.length, 3, 'deleting it takes every row of that file');
+    assertEqual(ses.points[0].cells['FB Max'], 51, 'session FB max');
+    assertEqual(tableForRows([real[0]]).key, 'TRACKMAN', 'one real pitch');
+    assertEqual(tableForRows(est).key, 'TRACKMAN_SESSION', 'estimated session');
+  });
+
+  await test('Player Data: a HitTrax swing keeps its whole CSV row; older swings fill the columns they have', () => {
+    const parsed = new HitTraxParser().parse(HITTRAX_ROWS, new Date('2026-11-03'));
+    const ev = parsed.success.find((m) => m.metricType === 'max_exit_velo')!;
+    assertEqual((ev.rawData as any).row?.Velo, '92.4', 'row kept on the EV reading');
+    assertEqual((ev.rawData as any).type, 'session_summary', 'type unchanged');
+    const rows = asRows('HITTRAX', parsed.success);
+    const old = asRows('HITTRAX', [
+      { metricType: 'max_exit_velo', value: 101.5, unit: 'mph', recordedAt: new Date('2026-10-01T18:00:00Z'), rawData: { type: 'session_summary' } },
+      { metricType: 'launch_angle', value: 14, unit: 'deg', recordedAt: new Date('2026-10-01T18:00:00Z'), rawData: { type: 'session_summary' } },
+      { metricType: 'ball_type_code', value: 2, unit: '', recordedAt: new Date('2026-10-01T18:00:00Z'), rawData: { type: 'spray_coord' } },
+    ], 'u-old');
+    const t = metricTables([...rows, ...old], emptyCtx()).find((x) => x.key === 'HITTRAX')!;
+    assertEqual(t.points.length, 2, 'one point per batted ball (the take had no ball)');
+    const full = t.points.find((p) => p.cells.Velo === 92.4)!;
+    assertEqual(full.cells.Res, '1B-8', 'CSV Res column');
+    assertEqual(full.cells.Batting, 'Right', 'every CSV column, even ones the app does not use');
+    assertEqual((full.ref as any).ids.length, rows.length, 'deleting the swing takes all its readings');
+    const older = t.points.find((p) => p.cells.Velo === 101.5)!;
+    assertEqual(older.cells.LA, 14, 'LA filled into the CSV column');
+    assertEqual(older.cells.Type, 'LD', 'ball type back to its letters');
+    assert(/older swing/.test(t.note ?? ''), 'note says older swings lack the row');
+    assert(t.columns.some((c) => c.key === 'Velo') && !t.columns.some((c) => c.key === 'velo'), 'one Velo column');
+  });
+
+  await test('Player Data: capture swings get their row (and video) back from the kept CSV', () => {
+    const at = Date.parse('2026-12-03T06:13:46.000Z');
+    const csv = { captureId: 'cap-1', rows: [
+      { n: 4, at: at - 40, velo: 88.1, record: { '#': '4', Velo: '88.1', Res: 'F8' } },
+      { n: 5, at: at + 3, velo: 69.1, record: { '#': '5', Velo: '69.1', Res: '1B-7' } },
+    ] };
+    assertEqual(captureRowFor(at + 5, 69.1, csv)?.n, 5, 'same EV, within a second');
+    assertEqual(captureRowFor(at + 5, 70.2, csv), null, 'different EV');
+    const rows = asRows('HITTRAX', [{ metricType: 'max_exit_velo', value: 69.1, unit: 'mph', recordedAt: new Date(at + 5), rawData: { type: 'session_summary' } }], 'up-cap');
+    const ctx = emptyCtx();
+    ctx.uploadCapture.set('up-cap', 'cap-1');
+    ctx.captures.set('cap-1', csv);
+    ctx.swingVideos.set('cap-1:5', [{ id: 'vid-1', title: 'HitTrax 6 Swings', startSec: 8 }]);
+    const p = metricTables(rows, ctx).find((x) => x.key === 'HITTRAX')!.points[0];
+    assertEqual(p.cells.Res, '1B-7', 'row from the capture CSV');
+    assertEqual(p.videos[0]?.id, 'vid-1', 'the video holding this swing');
+    assertEqual(p.videos[0]?.startSec, 8, 'starts at its spot in the video');
+  });
+
+  await test('Player Data: Full Swing swings split by PitchNo, not just the second', () => {
+    const t0 = new Date('2026-11-02T19:49:50Z');
+    const rowA = { PitchNo: '91', ExitSpeed: '88.2', BatSpeed: '61.0', Batter: 'B' };
+    const rowB = { PitchNo: '92', ExitSpeed: 'null', BatSpeed: '58.3', Batter: 'B' };
+    const rows = asRows('FULL_SWING', [
+      { metricType: 'max_exit_velo', value: 88.2, unit: 'mph', recordedAt: t0, rawData: rowA },
+      { metricType: 'bat_speed', value: 61, unit: 'mph', recordedAt: t0, rawData: rowA },
+      { metricType: 'bat_speed', value: 58.3, unit: 'mph', recordedAt: t0, rawData: rowB },
+    ]);
+    const t = metricTables(rows, emptyCtx()).find((x) => x.key === 'FULL_SWING')!;
+    assertEqual(t.points.length, 2, 'two swings in the same second');
+    const b = t.points.find((p) => p.cells.PitchNo === 92)!;
+    assertEqual(b.cells.ExitSpeed ?? null, null, '"null" shows blank');
+    assert(/bat speed 58\.3/.test(b.label), 'label falls back to bat speed');
+  });
+
+  await test('Player Data: deleting a typed attempt redoes best + average; restore puts it back', () => {
+    const spec = BOX_GROUPS[0].boxes.find((b) => b.key === 'popTime2B')!;
+    const content = { catchingAssessment: { throwing: {
+      popTime2B: { attempts: [2.1, 1.98, 2.05, null], best: 1.98, avg: 2.04, notes: '' },
+      velocity: { attempts: [75, 77, null], best: 77, avg: 76, notes: '', csvAttempts: [73.1, 74.5] },
+      csvFile: 'pop.csv',
+    } } };
+    const report = { id: 'r1', title: 'Catching 1', reportType: 'CATCHING', content: JSON.stringify(content), createdAt: new Date() };
+    const t = contentTables([report]).find((x) => x.key === 'THROWS_CATCHING')!;
+    assertEqual(t.points.length, 7, '3 pop + 2 typed velo + 2 CSV velo');
+    const fastest = t.points.find((p) => p.cells.Measure === 'Pop Time 2B' && p.cells.Value === 1.98)!;
+    const { content: after, undo } = removeFromContent('CATCHING', content, fastest.ref);
+    const box = after.catchingAssessment.throwing.popTime2B;
+    assertEqual(box.attempts[1], null, 'attempt blanked (slots kept)');
+    assertEqual(box.best, 2.05, 'best is the next fastest');
+    assertEqual(box.avg, 2.08, 'average of what is left');
+    assertEqual(content.catchingAssessment.throwing.popTime2B.attempts[1], 1.98, 'input not changed');
+    const back = restoreToContent('CATCHING', after, undo);
+    assertEqual(JSON.stringify(back.catchingAssessment.throwing.popTime2B), JSON.stringify({ ...content.catchingAssessment.throwing.popTime2B }), 'restored exactly');
+    let threw = '';
+    try { removeFromContent('CATCHING', after, fastest.ref); } catch (e) { threw = e instanceof PointConflict ? 'conflict' : 'other'; }
+    assertEqual(threw, 'conflict', 'a second delete of the same attempt is refused');
+    assertEqual(recomputeBox({ attempts: [null, null] }, spec).best, null, 'empty box has no best');
+  });
+
+  await test('Player Data: CSV throw readings -- velo best keeps a higher typed throw; file name cleared with the last one', () => {
+    const content = { catchingAssessment: { throwing: {
+      velocity: { attempts: [77], best: 77, avg: 73.8, csvAttempts: [73.1, 74.5] }, csvFile: 'pop.csv',
+    } } };
+    const pts = contentTables([{ id: 'r1', title: null, reportType: 'CATCHING', content: JSON.stringify(content), createdAt: new Date() }])
+      .find((x) => x.key === 'THROWS_CATCHING')!.points.filter((p) => p.cells.From === 'CSV');
+    assertEqual(pts.length, 2, 'two CSV readings');
+    const one = removeFromContent('CATCHING', content, pts.find((p) => p.cells.Value === 74.5)!.ref);
+    assertEqual(one.content.catchingAssessment.throwing.velocity.avg, 73.1, 'CSV average from what is left');
+    assertEqual(one.content.catchingAssessment.throwing.velocity.best, 77, 'higher typed velo still wins');
+    const two = removeFromContent('CATCHING', one.content, pts.find((p) => p.cells.Value === 73.1)!.ref);
+    assertEqual(two.content.catchingAssessment.throwing.velocity.csvAttempts, undefined, 'no CSV readings left');
+    assertEqual(two.content.catchingAssessment.throwing.csvFile, null, 'file name cleared');
+    assertEqual(two.content.catchingAssessment.throwing.velocity.avg, 77, 'typed average again');
+    const back = restoreToContent('CATCHING', restoreToContent('CATCHING', two.content, two.undo), one.undo);
+    assertEqual(JSON.stringify(back.catchingAssessment.throwing.velocity.csvAttempts), '[73.1,74.5]', 'readings back in order');
+    assertEqual(back.catchingAssessment.throwing.csvFile, 'pop.csv', 'file name back');
+  });
+
+  await test('Player Data: a typed block clears whole and restores; a retyped box blocks the restore', () => {
+    const content = { manualHitTrax: { max_exit_velo: '98.2', avg_exit_velo: 85, launch_angle: '' }, manualEntryModes: { hittrax: true } };
+    const report = { id: 'r9', title: 'Assessment 1', reportType: 'HITTING', content: JSON.stringify(content), createdAt: new Date() };
+    const t = contentTables([report]).find((x) => x.key === 'TYPED_HITTRAX')!;
+    assertEqual(t.points.length, 1, 'one typed block');
+    assertEqual(t.points[0].cells['Max Exit Velo'], 98.2, 'typed value shown');
+    const { content: after, undo } = removeFromContent('HITTING', content, t.points[0].ref);
+    assertEqual(after.manualHitTrax.max_exit_velo, null, 'cleared');
+    assertEqual(after.manualEntryModes.hittrax, true, 'nothing else touched');
+    assertEqual(restoreToContent('HITTING', after, undo).manualHitTrax.max_exit_velo, '98.2', 'restored as typed');
+    let threw = false;
+    try { restoreToContent('HITTING', { manualHitTrax: { max_exit_velo: 99 } }, undo); } catch (e) { threw = e instanceof PointConflict; }
+    assert(threw, 'a newly typed number is never overwritten');
+    let stale = false;
+    try { removeFromContent('HITTING', { manualHitTrax: { max_exit_velo: '97' } }, t.points[0].ref); } catch (e) { stale = e instanceof PointConflict; }
+    assert(stale, 'a block edited since the page loaded is not deleted');
+  });
+
+  await test('Player Data: a MOVE catch comes out and goes back in its place', () => {
+    const content = { moveReceiving: { version: 1, sessions: [{ sessionId: 's1', catchCount: 2, catches: [
+      { catchId: 'c1', number: 1, metrics: { gloveSpeedMph: 8.8 }, video: { url: 'https://example.com/c1.mp4' } },
+      { catchId: 'c2', number: 2, metrics: { gloveSpeedMph: 9.4 }, video: null },
+    ] }] } };
+    const t = contentTables([{ id: 'r2', title: 'C', reportType: 'CATCHING', content: JSON.stringify(content), createdAt: new Date() }]).find((x) => x.key === 'MOVE')!;
+    assertEqual(t.points.length, 2, 'two catches');
+    assertEqual(t.points.find((p) => p.cells.Catch === 1)!.videos[0]?.url, 'https://example.com/c1.mp4', 'catch video listed');
+    const { content: after, undo } = removeFromContent('CATCHING', content, t.points.find((p) => p.cells.Catch === 1)!.ref);
+    assertEqual(after.moveReceiving.sessions[0].catchCount, 1, 'count follows');
+    const back = restoreToContent('CATCHING', after, undo);
+    assertEqual(back.moveReceiving.sessions[0].catches.map((c: any) => c.catchId).join(), 'c1,c2', 'back in its place');
+  });
+}
+
+async function playerDataFormCopyTests() {
+  /* The report editor re-opens Catching / Infield / Outfield from its saved
+     form copy (content.*FormData) and rebuilds the assessment from it on
+     save -- so a delete must change the copy too, or the next save brings
+     the point back. */
+  await test('Player Data: a typed catching attempt leaves the form copy too, and comes back to it', () => {
+    const content = {
+      catchingAssessment: { throwing: { popTime2B: { attempts: [2.1, 1.98, null], best: 1.98, avg: 2.04, notes: '' } } },
+      catchingFormData: { throwing: { popTime2B: { attempts: ['2.10', '1.98', ''], notes: '' }, csv: null } },
+    };
+    const t = contentTables([{ id: 'r1', title: 'C', reportType: 'CATCHING', content: JSON.stringify(content), createdAt: new Date() }])
+      .find((x) => x.key === 'THROWS_CATCHING')!;
+    const p = t.points.find((x) => x.cells.Value === 1.98)!;
+    const { content: after, undo } = removeFromContent('CATCHING', content, p.ref);
+    assertEqual(after.catchingFormData.throwing.popTime2B.attempts[1], '', 'form box blanked');
+    assertEqual(after.catchingFormData.throwing.popTime2B.attempts[0], '2.10', 'other form boxes untouched');
+    const back = restoreToContent('CATCHING', after, undo);
+    assertEqual(back.catchingFormData.throwing.popTime2B.attempts[1], '1.98', 'form box restored as typed');
+    let threw = false;
+    const retyped = JSON.parse(JSON.stringify(after));
+    retyped.catchingFormData.throwing.popTime2B.attempts[1] = '2.00';
+    try { restoreToContent('CATCHING', retyped, undo); } catch (e) { threw = e instanceof PointConflict; }
+    assert(threw, 'a number typed in the editor since blocks the restore');
+  });
+
+  await test('Player Data: a CSV pop reading leaves the form CSV (right throw), last one drops it, restore rebuilds it', () => {
+    const content = {
+      catchingAssessment: { throwing: {
+        popTime2B: { attempts: [null], best: 1.95, avg: 1.97, csvAttempts: [1.95, 1.99] },
+        exchangeTime: { attempts: [null], best: 0.71, avg: 0.71, csvAttempts: [0.71] },
+        csvFile: 'pop.csv',
+      } },
+      catchingFormData: { throwing: { popTime2B: { attempts: [''], notes: '' }, exchangeTime: { attempts: [''], notes: '' }, csv: {
+        fileName: 'pop.csv',
+        throws: [{ pop: null, exchange: 0.71, velocity: null }, { pop: 1.95, exchange: null, velocity: null }, { pop: 1.99, exchange: null, velocity: null }],
+      } } },
+    };
+    const pts = contentTables([{ id: 'r1', title: 'C', reportType: 'CATCHING', content: JSON.stringify(content), createdAt: new Date() }])
+      .find((x) => x.key === 'THROWS_CATCHING')!.points.filter((x) => x.cells.From === 'CSV');
+    const pop199 = pts.find((x) => x.cells.Measure === 'Pop Time 2B' && x.cells.Value === 1.99)!;
+    const a = removeFromContent('CATCHING', content, pop199.ref);
+    assertEqual(a.content.catchingFormData.throwing.csv.throws[2].pop, null, 'the throw holding 1.99 lost its pop');
+    assertEqual(a.content.catchingFormData.throwing.csv.throws[1].pop, 1.95, 'the other throw kept its pop');
+    // Rebuild the remaining readings the way the editor does on save.
+    const formPops = a.content.catchingFormData.throwing.csv.throws.map((t: any) => t.pop).filter((n: any) => typeof n === 'number' && n > 0);
+    assertEqual(JSON.stringify(formPops), JSON.stringify(a.content.catchingAssessment.throwing.popTime2B.csvAttempts), 'form and report agree');
+    const pop195 = pts.find((x) => x.cells.Measure === 'Pop Time 2B' && x.cells.Value === 1.95)!;
+    const b = removeFromContent('CATCHING', a.content, pop195.ref);
+    const ex = pts.find((x) => x.cells.Measure === 'Exchange Time')!;
+    const c = removeFromContent('CATCHING', b.content, ex.ref);
+    assertEqual(c.content.catchingFormData.throwing.csv, null, 'form CSV dropped with its last reading');
+    assertEqual(c.content.catchingAssessment.throwing.csvFile, null, 'report file name cleared too');
+    const back = restoreToContent('CATCHING', restoreToContent('CATCHING', restoreToContent('CATCHING', c.content, c.undo), b.undo), a.undo);
+    assertEqual(JSON.stringify(back.catchingFormData.throwing.csv), JSON.stringify(content.catchingFormData.throwing.csv), 'form CSV back exactly');
+    assertEqual(JSON.stringify(back.catchingAssessment.throwing), JSON.stringify(content.catchingAssessment.throwing), 'report back exactly');
+    // A different CSV loaded since: the old reading is not mixed into it.
+    const other = JSON.parse(JSON.stringify(a.content));
+    other.catchingAssessment.throwing.csvFile = 'new.csv';
+    let threw = false;
+    try { restoreToContent('CATCHING', other, a.undo); } catch (e) { threw = e instanceof PointConflict; }
+    assert(threw, 'a different CSV blocks the restore');
+  });
+
+  await test('Player Data: Arm Strength throws listed one by one; delete redoes Max + Avg in report and form', () => {
+    const content = {
+      infieldAssessment: { manualSnapshot: {
+        armStrength: { primary: 84, secondary: 81.7, tertiary: null },
+        range: { primary: 6.9, secondary: 1.6 },
+      } },
+      infieldFormData: { manualSnapshot: {
+        armStrength: { primary: '84', secondary: '81.7', throws: ['80', '84', '81', '', '', '', '', ''], overallGrade: '', notes: '' },
+        range: { primary: '6.9', secondary: '1.6', overallGrade: '', notes: '' },
+      } },
+    };
+    const report = { id: 'r5', title: 'Infield 1', reportType: 'INFIELD', content: JSON.stringify(content), createdAt: new Date() };
+    const tables = contentTables([report]);
+    const throwsT = tables.find((x) => x.key === 'THROWS_INFIELD')!;
+    assertEqual(throwsT.points.filter((p) => p.cells.Measure === 'Arm Strength throw').length, 3, 'three typed throws listed');
+    const snap = tables.find((x) => x.key === 'TYPED_INFIELD')!.points[0];
+    assertEqual(snap.cells['Max Velocity'], undefined, 'Max (worked out from the throws) not listed twice');
+    assertEqual(snap.cells['60 Yard Dash'], 6.9, 'the other typed numbers still are');
+    const top = throwsT.points.find((p) => p.cells.Value === 84)!;
+    const { content: after, undo } = removeFromContent('INFIELD', content, top.ref);
+    assertEqual(after.infieldAssessment.manualSnapshot.armStrength.primary, 81, 'report max from what is left');
+    assertEqual(after.infieldAssessment.manualSnapshot.armStrength.secondary, 80.5, 'report avg from what is left');
+    assertEqual(after.infieldFormData.manualSnapshot.armStrength.primary, '81', 'form max (editor rule)');
+    assertEqual(after.infieldFormData.manualSnapshot.armStrength.secondary, '80.5', 'form avg (editor rule)');
+    assertEqual(after.infieldFormData.manualSnapshot.armStrength.throws[1], '', 'form throw blanked');
+    const back = restoreToContent('INFIELD', after, undo);
+    assertEqual(JSON.stringify(back), JSON.stringify(content), 'restored exactly');
+    // Clearing the typed snapshot block clears the form copy's boxes too.
+    const cleared = removeFromContent('INFIELD', content, snap.ref);
+    assertEqual(cleared.content.infieldFormData.manualSnapshot.range.primary, '', 'form 60 yd box blanked');
+    assertEqual(cleared.content.infieldAssessment.manualSnapshot.range.primary, null, 'report 60 yd cleared');
+    assertEqual(cleared.content.infieldAssessment.manualSnapshot.armStrength.primary, 84, 'Arm Strength (from throws) untouched');
+    assertEqual(JSON.stringify(restoreToContent('INFIELD', cleared.content, cleared.undo)), JSON.stringify(content), 'block restored exactly');
+  });
+
+  await test('Player Data: references from the browser are checked field by field', () => {
+    assert(cleanRef({ kind: 'metrics', ids: ['a', 'b'] }) != null, 'good metrics ref');
+    assertEqual(cleanRef({ kind: 'metrics', ids: ['a', 'a'] }), null, 'repeated ids refused');
+    assertEqual(cleanRef({ kind: 'metrics', ids: [] }), null, 'no ids refused');
+    assertEqual(cleanRef({ kind: 'box', reportId: 'r', path: 'catchingAssessment.throwing.notes', list: 'attempts', index: 0, value: 2 }), null, 'unknown box refused');
+    assertEqual(cleanRef({ kind: 'box', reportId: 'r', path: 'catchingAssessment.throwing.popTime2B', list: 'constructor', index: 0, value: 2 }), null, 'odd list refused');
+    assertEqual(cleanRef({ kind: 'box', reportId: 'r', path: 'catchingAssessment.throwing.popTime2B', list: 'attempts', index: '0', value: 2 }), null, 'string index refused');
+    assert(cleanRef({ kind: 'box', reportId: 'r', path: 'catchingAssessment.throwing.popTime2B', list: 'attempts', index: 0, value: 2 }) != null, 'good box ref');
+    assertEqual(cleanRef({ kind: 'typed', reportId: 'r', block: '__proto__', check: '[]' }), null, 'unknown block refused');
+    assertEqual(cleanRef({ kind: 'armThrow', reportId: 'r', root: 'catchingAssessment', index: 0, value: 80 }), null, 'arm throw only on infield / outfield');
+    assertEqual(cleanRef(null), null, 'nothing refused');
+  });
+
+  await test('Player Data: an expired MOVE video link is left out', () => {
+    const content = { moveReceiving: { version: 1, sessions: [{ sessionId: 's1', catchCount: 1, catches: [
+      { catchId: 'c1', number: 1, metrics: {}, video: { url: 'https://example.com/c1.mp4', expiresAt: '2026-12-01T00:00:00Z' } },
+    ] }] } };
+    const report = { id: 'r2', title: 'C', reportType: 'CATCHING', content: JSON.stringify(content), createdAt: new Date() };
+    assertEqual(contentTables([report], Date.parse('2026-12-14')).find((x) => x.key === 'MOVE')!.points[0].videos.length, 0, 'expired');
+    assertEqual(contentTables([report], Date.parse('2026-11-28')).find((x) => x.key === 'MOVE')!.points[0].videos.length, 1, 'still live');
+  });
+}
+
 async function run() {
   console.log('Running API unit tests...\n');
 
@@ -1420,6 +1736,8 @@ async function run() {
   await highSchoolTests();
   await collegeTests();
   await metricLimitsTests();
+  await playerDataTests();
+  await playerDataFormCopyTests();
 
   console.log('\n' + '='.repeat(60));
   for (const r of results) {

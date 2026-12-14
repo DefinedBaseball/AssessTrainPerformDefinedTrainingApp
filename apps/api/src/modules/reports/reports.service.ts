@@ -19,6 +19,21 @@ export const COACH_ONLY_CONTENT_KEYS = ['coachNotes'] as const;
  *  them onto a parsed object would reach the prototype, not the data. */
 const FORBIDDEN_CONTENT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+/** `{ captureId, rows: [#, ...], starts?: [s, ...] }` from a HitTrax video
+ *  attach (the swings it joins, in order, and where each starts), or null. */
+function cleanHitTraxLink(raw: unknown): { captureId: string; rows: number[]; starts?: number[] } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const { captureId, rows, starts } = raw as { captureId?: unknown; rows?: unknown; starts?: unknown };
+  if (typeof captureId !== 'string' || !/^[0-9a-f-]{8,64}$/i.test(captureId) || !Array.isArray(rows) || rows.length > 50) return null;
+  if (!rows.every((n) => Number.isInteger(n) && (n as number) > 0 && (n as number) < 100000)) return null;
+  const list = rows as number[];
+  if (!list.length) return null;
+  // Start times only when there's one per swing, rising, within an hour.
+  const ok = Array.isArray(starts) && starts.length === list.length
+    && starts.every((t, i) => typeof t === 'number' && Number.isFinite(t) && t >= 0 && t < 3600 && (i === 0 || t > (starts[i - 1] as number)));
+  return ok ? { captureId, rows: list, starts: (starts as number[]).map((t) => Math.round(t * 100) / 100) } : { captureId, rows: list };
+}
+
 function parseContent(raw: string | null | undefined): Record<string, any> {
   if (!raw) return {};
   try {
@@ -173,6 +188,42 @@ export class ReportsService {
   }
 
   /**
+   * Change a report's content with `fn` under the report lock (Data -> Player
+   * Data deleting / restoring one data point). `fn` gets the parsed content
+   * and the transaction (to write its own rows in the same commit) and
+   * returns the new content. Then the trend points and leaderboards re-sync,
+   * like any save.
+   */
+  async transformContent(
+    id: string,
+    fn: (content: Record<string, any>, tx: Prisma.TransactionClient, reportType: string) => Promise<Record<string, any>>,
+  ) {
+    const report = await this.withReportLock(id, async (tx, current) => {
+      const before = parseContent(current.content);
+      const content = await fn(parseContent(current.content), tx, current.reportType);
+      assertPossibleTyped(current.reportType, content, before);
+      return tx.report.update({ where: { id }, data: { content: JSON.stringify(content) } });
+    });
+    await this.syncReportMetrics(report);
+    void this.recomputeLeaderboardFor(report.playerId);
+    return report;
+  }
+
+  /** Re-sync a report's trend points + its athlete's leaderboards after its
+   *  device readings changed outside a report save (a deleted pitch ...). */
+  async resync(id: string) {
+    const report = await this.prisma.report.findUnique({ where: { id } });
+    if (!report) return;
+    await this.syncReportMetrics(report);
+    await this.recomputeLeaderboardFor(report.playerId);
+  }
+
+  /** Recompute one athlete's grad-year leaderboards. */
+  async recomputeLeaderboards(playerId: string) {
+    await this.recomputeLeaderboardFor(playerId);
+  }
+
+  /**
    * Attach one uploaded clip to a report: append to content.videos and to
    * videoIds, skipping either if the clip is already there (a retried
    * attach that had actually succeeded). Server-side for the same reason as
@@ -181,10 +232,15 @@ export class ReportsService {
    */
   async attachVideo(
     id: string,
-    entry: { id: string; name: string; size: number; url?: string | null; section?: 'swing' | 'decision' },
+    entry: {
+      id: string; name: string; size: number; url?: string | null; section?: 'swing' | 'decision';
+      /** A HitTrax video: the capture + CSV row numbers (#) it joins, in order. */
+      hittrax?: { captureId?: unknown; rows?: unknown } | null;
+    },
     actor?: JwtPayload,
   ) {
     if (!entry?.id) throw new BadRequestException('Video id is required');
+    const hittrax = cleanHitTraxLink(entry.hittrax);
 
     /* An athlete may attach only their own clip to their own report. The
        clip's URL is taken from the Video row, never from the request, so an
@@ -226,6 +282,7 @@ export class ReportsService {
           id: entry.id,
           ...(entry.url ? { url: entry.url } : {}),
           section: entry.section === 'decision' ? 'decision' : 'swing',
+          ...(hittrax && actor?.role === 'COACH' ? { hittrax } : {}),
         });
       }
       content.videos = videos;

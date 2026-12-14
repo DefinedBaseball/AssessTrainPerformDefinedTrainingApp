@@ -16,6 +16,8 @@ export interface ReelResult {
   bytes: Uint8Array;
   /** Reel length in seconds. */
   seconds: number;
+  /** Where each clip starts in the reel, in seconds (same order as the files). */
+  starts: number[];
   frames: number;
   width: number;
   height: number;
@@ -228,7 +230,10 @@ export function joinClips(files: Uint8Array[], opts: { slow?: number } = {}): Re
   const sizes: number[] = [];
   const deltas: number[] = [];
   const syncs: number[] = [];
+  const startTicks: number[] = [];
+  let ticks = 0;
   for (const c of clips) {
+    startTicks.push(ticks);
     let src = 0;
     let last = 0;
     for (const s of c.samples) {
@@ -237,6 +242,7 @@ export function joinClips(files: Uint8Array[], opts: { slow?: number } = {}): Re
       src += s.delta;
       const t = Math.round((src * OUT_TIMESCALE * slow) / c.timescale);
       deltas.push(t - last);
+      ticks += t - last;
       last = t;
     }
   }
@@ -302,6 +308,7 @@ export function joinClips(files: Uint8Array[], opts: { slow?: number } = {}): Re
   return {
     bytes: cat(parts),
     seconds: mediaDuration / OUT_TIMESCALE,
+    starts: startTicks.map((t) => Math.round((t / OUT_TIMESCALE) * 100) / 100),
     frames,
     width: width / 65536,
     height: height / 65536,

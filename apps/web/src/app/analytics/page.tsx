@@ -20,6 +20,7 @@ import { StudiesPane } from './studies/StudiesPane';
 import { ComparisonPane } from './studies/ComparisonPane';
 import { PercentilesPane } from './PercentilesPane';
 import { DataSetsPane } from './DataSetsPane';
+import { PlayerDataPane } from './PlayerDataPane';
 
 /* Chart Builder "Position": the profile tab a saved chart shows on. */
 const SECTIONS = [
@@ -65,9 +66,9 @@ const ALWAYS_ON = [
 /* Studies first (coach-only, like the whole Data page), then Comparison
    (athletes head to head; the old device-data compare is its 2nd view),
    then the Chart Builder, Metric Builder and Saved Charts. */
-type TabKey = 'studies' | 'compare' | 'builder' | 'datasets' | 'percentiles' | 'metrics' | 'saved';
+type TabKey = 'studies' | 'compare' | 'playerdata' | 'builder' | 'datasets' | 'percentiles' | 'metrics' | 'saved';
 type CompareSubTab = 'athletes' | 'device';
-const TAB_LABEL: Record<TabKey, string> = { studies: 'Studies', compare: 'Comparison', builder: 'Chart Builder', datasets: 'Data Sets', percentiles: 'Academy Percentiles', metrics: 'Metric Builder', saved: 'Saved Charts' };
+const TAB_LABEL: Record<TabKey, string> = { studies: 'Studies', compare: 'Comparison', playerdata: 'Player Data', builder: 'Chart Builder', datasets: 'Data Sets', percentiles: 'Academy Percentiles', metrics: 'Metric Builder', saved: 'Saved Charts' };
 type MetricBuilderMode = 'basic' | 'advanced';
 
 export default function AnalyticsPage() {
@@ -133,6 +134,7 @@ export default function AnalyticsPage() {
           {compareSubTab === 'device' && <ComparePane />}
         </div>
       )}
+      {tab === 'playerdata' && <PlayerDataPane />}
       {tab === 'builder' && <BuilderPane userId={user.id} />}
       {tab === 'datasets' && <DataSetsPane />}
       {tab === 'percentiles' && <PercentilesPane />}

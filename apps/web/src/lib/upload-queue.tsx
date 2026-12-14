@@ -47,6 +47,9 @@ export interface UploadJob {
   /** The report this clip attaches to once it lands. */
   reportId: string;
   section: 'swing' | 'decision';
+  /** A HitTrax video: its capture + the CSV rows (#) it joins, in order --
+   *  Data -> Player Data lists the video beside each of those swings. */
+  hittrax?: { captureId: string; rows: number[]; starts?: number[] };
   status: UploadJobStatus;
   /** 0-100. Only meaningful while `uploading`. */
   progress: number;
@@ -103,6 +106,7 @@ export function UploadQueueProvider({ children }: { children: React.ReactNode })
       size: job.file.size,
       url: video.originalUrl || undefined,
       section: job.section,
+      ...(job.hittrax ? { hittrax: job.hittrax } : {}),
     });
   }, []);
 
