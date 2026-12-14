@@ -34,7 +34,7 @@ const STALE_SAVING_MS = 5 * 60_000;
 export interface PitchInput {
   localId: number; p: number | null; block: number; at: number; kind: string;
   ev: number | null; la: number | null; dist: number | null; pts: number | null;
-  foul: boolean; marked: boolean; late: boolean; playerId: string | null;
+  foul: boolean; marked: boolean; late: boolean; playerId: string | null; starred: boolean;
 }
 
 export interface SavedAthlete { playerId: string; name: string; uploadId: string; reportId: string; reportCreated: boolean; rows: number; metrics: number }
@@ -140,7 +140,7 @@ export class HitTraxService {
       pitches: pitches.map((p) => ({
         localId: p.localId, p: p.p, block: p.block, at: p.at.getTime(), kind: p.kind,
         ev: p.ev, la: p.la, dist: p.dist, pts: p.pts, foul: p.foul, marked: p.marked, late: p.late,
-        playerId: p.playerId, removed: p.removed,
+        playerId: p.playerId, removed: p.removed, starred: p.starred,
       })),
     };
   }
@@ -159,6 +159,9 @@ export class HitTraxService {
       const data = {
         p: p.p, block: p.block, at: new Date(p.at), kind: p.kind, ev: p.ev, la: p.la, dist: p.dist, pts: p.pts,
         foul: p.foul, marked: p.marked, late: p.late, playerId: p.playerId,
+        /* The page always sends its current star, and a star toggled while a
+           save is on its way is sent again -- the newest one wins. */
+        starred: p.starred,
       };
       return this.prisma.hitTraxCapturePitch.upsert({
         where: { captureId_localId: { captureId: id, localId: p.localId } },
@@ -267,6 +270,7 @@ export class HitTraxService {
     const pitches = await this.prisma.hitTraxCapturePitch.findMany({ where: { captureId: id } });
     const captured: CapturedPitch[] = pitches.map((p) => ({
       localId: p.localId, p: p.p, at: p.at.getTime(), kind: p.kind, ev: p.ev, la: p.la, playerId: p.playerId, removed: p.removed,
+      starred: p.starred,
     }));
     const window = { from: cap.startedAt.getTime() + cap.clockSkewMs, to: (cap.endedAt ?? new Date()).getTime() + cap.clockSkewMs };
     return { result: matchCapture(parsed.rows, captured, this.selectionsOf(cap.selections), window), cap };
@@ -475,6 +479,7 @@ export function cleanPitch(raw: unknown, lo: number, hi: number): PitchInput {
     localId, p: kind === 'tee' ? null : p, block, at: Math.round(at), kind,
     ev: num(o.ev, 0, 200), la: num(o.la, -90, 90), dist: num(o.dist, 0, 1000), pts: num(o.pts, 0, 1000),
     foul: o.foul === true, marked: o.marked === true, late: o.late === true, playerId,
+    starred: o.starred === true,
   };
 }
 

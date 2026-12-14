@@ -20,6 +20,7 @@
  * `apps/web/src/app/athletes/[id]/tabs/PlayerSummaryTab.tsx` and the CSV
  * parser outputs (e.g. trackman-parser emits `fb_max_velo`, `spin_rate`).
  */
+import { isPossibleReading, withPossible } from '../../common/metric-limits';
 
 export interface ReportMetric {
   metricType: string;
@@ -141,6 +142,10 @@ export function extractReportMetrics(reportType: string, content: any): ReportMe
     /* A zero on a can't-be-zero metric is a blank field, not a reading —
        skip it so the CSV aggregate below can supply the real number. */
     if (v === 0 && ZERO_MEANS_BLANK.has(metricType)) return;
+    /* A typed number no athlete can produce (950 for 95.0) never reaches a
+       trend or leaderboard (common/metric-limits). New ones are refused at
+       save; this covers any typed before that check existed. */
+    if (!isPossibleReading(metricType, v)) return;
     out.push({ metricType, value: v, unit });
   };
   const c = content || {};
@@ -208,7 +213,7 @@ export function extractReportMetrics(reportType: string, content: any): ReportMe
          per-pitch-type Max Velo -- its fastball-family best is the report's
          manual Max FB Velo. */
       const pm = c.manualPitchMax ?? {};
-      const fb = FASTBALL_TYPES.map((t) => toNum(pm[t])).filter((v): v is number => v !== null && v > 0);
+      const fb = FASTBALL_TYPES.map((t) => toNum(pm[t])).filter((v): v is number => v !== null && v > 0 && isPossibleReading('fb_max_velo', v));
       if (fb.length) push('fb_max_velo', Math.max(...fb), 'mph');
       break;
     }
@@ -260,7 +265,7 @@ export async function syncReportMetricsFor(
   if (uploadIds.length > 0) {
     const grouped = await prisma.metric.groupBy({
       by: ['metricType'],
-      where: { uploadId: { in: uploadIds }, metricType: { in: TREND_METRIC_KEYS } },
+      where: withPossible({ uploadId: { in: uploadIds }, metricType: { in: TREND_METRIC_KEYS } }),
       _max: { value: true },
       _min: { value: true },
       _avg: { value: true },

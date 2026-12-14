@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
+import { withPossible } from '../../common/metric-limits';
 import { PrismaService } from '../../prisma/prisma.service';
 
 /**
@@ -257,13 +258,15 @@ export class LeaderboardsService {
        separate query just to build a list of player ids. */
     const grouped = await this.prisma.metric.groupBy({
       by: ['playerId', 'metricType'],
-      where: {
+      /* withPossible: a typed or sensor reading that can't be real never
+         ranks (common/metric-limits). */
+      where: withPossible({
         metricType: { in: LEADERBOARD_METRICS },
         value: { gt: 0 },
         source: { startsWith: 'REPORT_' },
         ...(since ? { recordedAt: { gte: since } } : {}),
         ...(Object.keys(playerWhere).length ? { player: { is: playerWhere } } : {}),
-      },
+      }),
       _max: { value: true },
       _min: { value: true },
     });

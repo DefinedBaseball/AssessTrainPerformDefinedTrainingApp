@@ -12,9 +12,9 @@ import { VIDEO_ATTACHED_EVENT, useUploadQueue, type NewUploadJob } from '@/lib/u
 import theme from '../dashTheme.module.css';
 import { playerName } from './AthletePicker';
 import {
-  SaveChoiceDialog, SwingClipPlayer, SwingPicker, SwingVideosPanel, buildReel, reelRows, reelTitle, skippedNote, useSwingVideos,
+  SaveChoiceDialog, SwingClipPlayer, SwingPicker, SwingVideosPanel, buildReel, reelRows, reelTitle, skippedNote, starredAdded, useSwingVideos,
 } from './SwingVideos';
-import { ConfirmDialog, fmtTime, fmtWhen } from './ui';
+import { ConfirmDialog, StarIcon, fmtTime, fmtWhen } from './ui';
 import styles from './hittrax.module.css';
 
 const HOW_LABEL: Record<string, string> = {
@@ -167,14 +167,18 @@ export function ReviewView({
   }, [review, picks]);
   const unassigned = review ? review.rows.filter((r) => !picks[r.n]).length : 0;
 
-  /* Quick Save: each athlete's top 5 exit velo with the current picks.
-     Athletes saved by an earlier Save that stopped part-way are left out —
-     their video was made then, and save() never makes one twice. */
+  /* Quick Save: each athlete's top 5 exit velo with the current picks, plus
+     any swing starred in the live list. Athletes saved by an earlier Save
+     that stopped part-way are left out — their video was made then, and
+     save() never makes one twice. `quickTop` = the top 5 alone (titles). */
   const savedBefore = capture.result?.saved;
-  const quickPlan = useMemo(() => {
-    const m = review && hasVideo ? reelRows(review.rows, picks, videos.clips) : new Map<string, HitTraxReviewRow[]>();
-    for (const s of savedBefore ?? []) m.delete(s.playerId);
-    return m;
+  const [quickPlan, quickTop] = useMemo(() => {
+    const plans = [true, false].map((withStars) => {
+      const m = review && hasVideo ? reelRows(review.rows, picks, videos.clips, withStars) : new Map<string, HitTraxReviewRow[]>();
+      for (const s of savedBefore ?? []) m.delete(s.playerId);
+      return m;
+    });
+    return [plans[0], plans[1]] as const;
   }, [review, hasVideo, picks, videos.clips, savedBefore]);
 
   /* Build the reels for athletes this Save just saved and hand them to the
@@ -186,8 +190,12 @@ export function ReviewView({
       const list = plan.get(s.playerId);
       if (!list?.length) continue;
       const who = s.name || names[s.playerId] || 'Athlete';
+      /* "HitTrax Top 5" only when it is just the top 5; starred swings on
+         top make it "HitTrax 6 Swings". */
+      const top = quickTop.get(s.playerId) ?? [];
+      const asPicked = picked || list.some((r) => !top.includes(r));
       try {
-        const built = await buildReel(list, videos.clips, (k) => reelTitle(k, capture.startedAt, picked));
+        const built = await buildReel(list, videos.clips, (k) => reelTitle(k, capture.startedAt, asPicked));
         out.push({ file: built.file, playerId: s.playerId, title: built.title, category: 'HITTING', section: 'swing', reportId: s.reportId });
         if (built.skipped.length) notes.push(`${who}: ${skippedNote(built.skipped)}`);
       } catch (e) {
@@ -430,7 +438,11 @@ export function ReviewView({
                         <td>{fmtTime(t.from)} – {fmtTime(t.to)}</td>
                         <td className={styles.num}>{t.warn || ''}</td>
                         {hasVideo && (
-                          <td className={styles.num}>{(() => { const k = quickPlan.get(pid)?.length ?? 0; return k ? `${k} swing${k === 1 ? '' : 's'}` : '—'; })()}</td>
+                          <td className={styles.num}>{(() => {
+                            const k = quickPlan.get(pid)?.length ?? 0;
+                            const stars = k - (quickTop.get(pid)?.length ?? 0);
+                            return k ? `${k} swing${k === 1 ? '' : 's'}${stars ? ` (+${stars} ★)` : ''}` : '—';
+                          })()}</td>
                         )}
                       </tr>
                     ))}
@@ -495,7 +507,10 @@ export function ReviewView({
                         <td className={styles.check}>
                           <input type="checkbox" checked={selected.has(r.n)} onChange={() => toggle(r.n)} aria-label={`Select row ${r.n}`} />
                         </td>
-                        <td>{r.n}</td>
+                        <td>
+                          {r.n}
+                          {r.starred && <span className={styles.starMark} title="Starred in the live list: goes in the athlete's video"><StarIcon on /></span>}
+                        </td>
                         <td>{fmtTime(r.at)}</td>
                         <td>{r.tee ? 'Tee' : r.p ?? '—'}</td>
                         <td className={styles.num}>{r.velo > 0 ? fmt1(r.velo) : '—'}</td>
@@ -562,6 +577,7 @@ export function ReviewView({
             title={title}
             text={text}
             quickCount={quickPlan.size}
+            starredCount={starredAdded(quickPlan, quickTop)}
             busy={working}
             onQuick={() => void save(quickPlan)}
             onSelect={() => { setConfirm(null); setPicking(true); }}

@@ -1,5 +1,6 @@
 import { ParseResult, ParsedMetric } from './base-parser';
 import { normalizePitchType } from './trackman-parser';
+import { cleanPitchFields } from '../../../common/metric-limits';
 
 /**
  * TrackMan session-report PDF — REAL per-pitch data (pure, unit-testable).
@@ -335,8 +336,12 @@ export function buildTrackmanPdfPerPitch(pages: PdfPage[], recordedAt: Date, pla
       pdfSource: true,
       pdfPerPitch: true,   // real per-pitch values (vs. the summary-table rebuild)
     };
-    pitches.push(pitch);
-    success.push({ playerName, metricType: 'trackman_pitch', value: pitch.relSpeed as number, unit: 'mph', recordedAt, rawData: pitch });
+    /* A misread cell can't become a pitch nobody throws (common/metric-limits):
+       impossible velo drops the pitch, any other impossible field is blanked. */
+    const clean = cleanPitchFields(pitch);
+    if (!clean) return;
+    pitches.push(clean.pitch);
+    success.push({ playerName, metricType: 'trackman_pitch', value: clean.pitch.relSpeed as number, unit: 'mph', recordedAt, rawData: clean.pitch });
   });
   pushAggregates(success, pitches, recordedAt, playerName);
   return { success, errors: [], totalRows: pitches.length };

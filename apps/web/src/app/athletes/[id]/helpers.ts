@@ -1,6 +1,7 @@
 import type { Player, Metric, Video, AtBatDetail, Pitch } from '@/lib/api';
 import * as api from '@/lib/api';
 import { ageNormGrade } from '@/lib/age-norms';
+import { isPossibleReading } from '@/lib/metric-limits';
 
 /* ── Live At-Bat → Swing Decision metrics ──────────────────────────────
    Aggregates per-pitch outcomes from this athlete's saved Live At-Bats
@@ -913,10 +914,16 @@ function readManualNumberMap<T extends Record<string, number | null>>(
       continue;
     }
     const n = typeof raw === 'number' ? raw : Number(raw);
-    out[key] = Number.isFinite(n) && !(n === 0 && ZERO_MEANS_BLANK.has(key)) ? n : null;
+    /* A typed number no athlete can produce (950 for 95.0, saved before the
+       API started refusing them) reads as a blank box -- lib/metric-limits. */
+    out[key] = Number.isFinite(n) && !(n === 0 && ZERO_MEANS_BLANK.has(key))
+      && isPossibleReading(MANUAL_KEY_METRIC[key] ?? key, n) ? n : null;
   }
   return out as T;
 }
+
+/* Typed boxes whose key isn't the metric's own name. */
+const MANUAL_KEY_METRIC: Record<string, string> = { rotational_acceleration: 'power_output' };
 
 export function getManualBattedBall(report: ReportSummary | null): ManualBattedBall {
   if (!report?.content) return { ...EMPTY_MANUAL_BATTED_BALL };
@@ -988,7 +995,7 @@ export function getManualPitchMax(report: ReportSummary | null | undefined): Man
     if (raw && typeof raw === 'object') {
       for (const t of MANUAL_PITCH_TYPES) {
         const v = Number(raw[t.key]);
-        if (raw[t.key] != null && Number.isFinite(v) && v > 0) out[t.key] = v;
+        if (raw[t.key] != null && Number.isFinite(v) && v > 0 && isPossibleReading('fb_max_velo', v)) out[t.key] = v;
       }
     }
   } catch { /* none */ }

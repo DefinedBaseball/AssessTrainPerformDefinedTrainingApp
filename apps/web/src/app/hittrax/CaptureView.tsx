@@ -14,7 +14,7 @@ import theme from '../dashTheme.module.css';
 import { CaptureEngine, type EngineStatus } from './capture-engine';
 import { AthletePicker, playerName } from './AthletePicker';
 import { usePipWindow } from './usePipWindow';
-import { ConfirmDialog, fmtTime, fmtWhen } from './ui';
+import { ConfirmDialog, StarIcon, fmtTime, fmtWhen } from './ui';
 import styles from './hittrax.module.css';
 
 const FLUSH_MS = 2000;
@@ -175,6 +175,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
         pitchMap.current.set(e.swing.id, {
           playerId: old ? old.playerId : currentRef.current,
           removed: old?.removed ?? false,
+          starred: old?.starred ?? false,
           ...swingFields(e.swing),
         });
         dirty.current.add(e.swing.id);
@@ -309,6 +310,19 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   };
   const allShownSelected = shown.length > 0 && shown.every((p) => selected.has(p.localId));
   const toggleAll = () => setSelected(allShownSelected ? new Set() : new Set(shown.map((p) => p.localId)));
+
+  /* Star (bookmark) a swing: it always goes in the athlete's video on Save.
+     Saved with the pitch — sent now, and again with the next save if one
+     was already on its way, so the newest star wins. */
+  const toggleStar = (localId: number) => {
+    const p = pitchMap.current.get(localId);
+    if (!p) return;
+    pitchMap.current.set(localId, { ...p, starred: !p.starred });
+    dirty.current.add(localId);
+    setUnsaved(dirty.current.size + selQueue.current.length);
+    bump();
+    void flushRef.current(true);
+  };
 
   const assign = async (body: { playerId?: string | null; removed?: boolean }) => {
     const ids = [...selected];
@@ -503,6 +517,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
                     <th className={styles.check}>
                       <input type="checkbox" checked={allShownSelected} onChange={toggleAll} aria-label="Select all" />
                     </th>
+                    <th className={styles.starCol} title="Starred swings always go in the athlete's video">★</th>
                     <th>P</th>
                     <th>Athlete</th>
                     <th>Time</th>
@@ -530,6 +545,19 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
                             aria-label={`Select pitch ${p.p ?? 'tee'}`}
                           />
                         </td>
+                        <td className={styles.starCol}>
+                          <button
+                            type="button"
+                            className={`${styles.starBtn} ${p.starred ? styles.starOn : ''}`}
+                            onClick={(e) => { e.stopPropagation(); toggleStar(p.localId); }}
+                            aria-pressed={!!p.starred}
+                            disabled={p.removed}
+                            aria-label={p.starred ? `Unstar pitch ${p.p ?? 'tee'}` : `Star pitch ${p.p ?? 'tee'}: always put it in the video`}
+                            title={p.starred ? 'Starred: goes in the video. Click to unstar.' : 'Star: always put this swing in the video'}
+                          >
+                            <StarIcon on={!!p.starred} />
+                          </button>
+                        </td>
                         <td>{p.p ?? '—'}{p.late && <span className={styles.muted} title="The counter jumped: this pitch's time is approximate"> *</span>}</td>
                         <td className={p.playerId ? '' : styles.nobodyCell}>{p.playerId ? names[p.playerId] || 'Athlete' : 'Nobody'}</td>
                         <td>{fmtTime(p.at)}</td>
@@ -546,6 +574,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
           )}
           <div className={`${styles.small} ${styles.muted}`} style={{ marginTop: 10 }}>
             Live numbers are a preview. The session CSV supplies the real data when you finish.
+            Star a swing (★) to always put it in that athlete&apos;s video, on top of their top 5.
           </div>
         </div>
       </div>

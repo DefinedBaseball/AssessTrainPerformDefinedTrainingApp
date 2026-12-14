@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { withPossible } from '../../common/metric-limits';
 import { PrismaService } from '../../prisma/prisma.service';
 import { coachLevelOf } from '../auth/jwt.guard';
 import type { JwtPayload } from '../auth/jwt.util';
@@ -98,7 +99,7 @@ export class StudiesService {
       if (m.kind === 'stat') { series[id] = []; continue; }
       if (m.kind === 'report') {
         const rows = await this.prisma.metric.findMany({
-          where: { metricType: m.key, source: { startsWith: 'REPORT_' }, ...(hasRange ? { recordedAt: dateRange } : {}) },
+          where: withPossible({ metricType: m.key, source: { startsWith: 'REPORT_' }, ...(hasRange ? { recordedAt: dateRange } : {}) }),
           select: { playerId: true, recordedAt: true, value: true },
         });
         for (const r of rows) add(r.playerId, r.recordedAt.toISOString().slice(0, 10), r.value);

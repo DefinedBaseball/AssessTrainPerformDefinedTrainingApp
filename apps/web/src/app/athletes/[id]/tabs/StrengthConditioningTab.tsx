@@ -33,6 +33,7 @@
  */
 
 import { LiftingDashboard } from '@/components/lifting/LiftingDashboard';
+import { blankImpossibleTyped } from '@/lib/metric-limits';
 import { rem } from '@/lib/rem';
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -129,7 +130,8 @@ export interface MobilityTest {
 function parseSCContent(report: ReportSummary | null): SCContent {
   if (!report?.content) return {};
   try {
-    const parsed = JSON.parse(report.content);
+    /* An impossible typed sprint time (saved before the save check) reads blank. */
+    const parsed = blankImpossibleTyped(JSON.parse(report.content));
     return parsed?.strengthConditioning ?? {};
   } catch { return {}; }
 }

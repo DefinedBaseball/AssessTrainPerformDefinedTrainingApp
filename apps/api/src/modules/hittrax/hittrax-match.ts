@@ -127,6 +127,8 @@ export interface CapturedPitch {
   la: number | null;
   playerId: string | null;
   removed: boolean;
+  /** Starred in the live list (always goes in the athlete's video). */
+  starred?: boolean;
 }
 
 export interface Selection {
@@ -150,6 +152,8 @@ export interface MatchedRow {
   localId: number | null;
   how: MatchHow;
   warn: string | null;
+  /** The live pitch it matched was starred (and not removed). */
+  starred: boolean;
 }
 
 export interface MatchResult {
@@ -250,6 +254,7 @@ export function matchCapture(
       n: r.n, at: r.at, p: r.p, tee: r.p == null,
       velo: r.velo, la: r.la, dist: r.dist, pts: r.pts, res: r.res,
       playerId, localId: hit?.localId ?? null, how, warn,
+      starred: !!hit?.starred && !hit.removed,
     };
   });
 

@@ -1564,6 +1564,9 @@ model HitTraxCapturePitch {
   playerId  String?
   /// Removed by the coach in the live list.
   removed   Boolean        @default(false)
+  /// Starred (bookmarked) by the coach in the live list: always goes in the
+  /// athlete's Quick Save video, on top of their top 5 exit velo.
+  starred   Boolean        @default(false)
   createdAt DateTime       @default(now())
   updatedAt DateTime       @updatedAt
 

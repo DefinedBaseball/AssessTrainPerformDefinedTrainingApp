@@ -6,6 +6,7 @@ import * as Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import { detectParser, getParserBySource } from './parsers/parser-registry';
 import { ParsedMetric } from './parsers/base-parser';
+import { keepPossible } from '../../common/metric-limits';
 
 export interface CsvProcessingResult {
   uploadId: string;
@@ -155,10 +156,9 @@ export class CsvProcessingService {
       }
     }
 
-    // 5. Batch insert metrics (filter out any with invalid values)
-    const validMetrics = metricsToInsert.filter(m =>
-      m.value != null && !isNaN(m.value) && isFinite(m.value)
-    );
+    // 5. Batch insert metrics (filter out invalid and impossible values)
+    const { kept: validMetrics, note } = keepPossible(metricsToInsert);
+    if (note) parseResult.errors.push({ row: 0, message: note });
 
     let metricsCreated = 0;
     if (validMetrics.length > 0) {
@@ -227,7 +227,8 @@ export class CsvProcessingService {
       rawData: JSON.stringify(m.rawData),
       uploadId: opts.uploadId,
     }));
-    const valid = toInsert.filter(m => m.value != null && !isNaN(m.value) && isFinite(m.value));
+    const { kept: valid, note } = keepPossible(toInsert);
+    if (note) this.logger.warn(`${opts.source} upload ${opts.uploadId}: ${note}`);
     let created = 0;
     if (valid.length > 0) {
       created = (await this.prisma.metric.createMany({ data: valid })).count;

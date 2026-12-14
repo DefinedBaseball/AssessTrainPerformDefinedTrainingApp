@@ -1,4 +1,5 @@
 import { VendorParser, ParseResult, ParsedMetric } from './base-parser';
+import { cleanPitchFields } from '../../../common/metric-limits';
 
 /**
  * Trackman CSV/XLSX Parser
@@ -245,6 +246,19 @@ export class TrackmanParser implements VendorParser {
       if (pitchData.relSpeed === null) {
         errors.push({ row: i + 1, message: 'No velocity data found', rawData: row });
         continue;
+      }
+
+      /* Readings that can't be real (common/metric-limits): an impossible
+         velo drops the pitch; an impossible spin / break / release reading
+         is blanked so it can't skew the averages below. */
+      const clean = cleanPitchFields(pitchData);
+      if (!clean) {
+        errors.push({ row: i + 1, message: `Left out: pitch velo ${pitchData.relSpeed} mph can't be real`, rawData: row });
+        continue;
+      }
+      if (clean.blanked.length) {
+        errors.push({ row: i + 1, message: `Blanked impossible ${clean.blanked.join(', ')}` });
+        Object.assign(pitchData, clean.pitch);
       }
 
       // Store as trackman_pitch metric

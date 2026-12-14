@@ -2,7 +2,8 @@
 
 /* HitTrax swing videos on the capture review: point Chrome at HitTrax's
    video folder once, play any swing's clip, and on Save build each
-   athlete's video from those clips — Quick Save (top 5 exit velo, no fouls),
+   athlete's video from those clips — Quick Save (top 5 exit velo, no fouls,
+   plus any swing starred in the live list),
    Select Save (the coach picks the swings) or no videos at all.
    The folder is only read — see lib/hittrax/video-folder.ts. */
 
@@ -14,7 +15,7 @@ import {
 } from '@/lib/hittrax/video-folder';
 import { joinClips, readClip } from '@/lib/hittrax/mp4-reel';
 import theme from '../dashTheme.module.css';
-import { fmtTime } from './ui';
+import { StarIcon, fmtTime } from './ui';
 import styles from './hittrax.module.css';
 
 /** Swings in a Quick Save video. */
@@ -124,22 +125,41 @@ export function useSwingVideos(rows: HitTraxReviewRow[] | null, tzOffsetMin: num
 
 const isFoul = (res: string) => /foul/i.test(res);
 
-/** Each athlete's reel: their balls in play (no fouls) that have a clip,
- *  best exit velocity first, up to REEL_SIZE. */
+/** Each athlete's Quick Save swings, hardest hit first: their top REEL_SIZE
+ *  balls in play (no fouls) that have a clip, plus every swing starred in the
+ *  live list that isn't one of those (any result — the coach chose it).
+ *  `withStars: false` gives just the top REEL_SIZE. */
 export function reelRows(
   rows: HitTraxReviewRow[],
   picks: Record<number, string | null>,
   clips: Map<number, ClipHandle>,
+  withStars = true,
 ): Map<string, HitTraxReviewRow[]> {
   const by = new Map<string, HitTraxReviewRow[]>();
   for (const r of rows) {
     const pid = picks[r.n];
-    if (!pid || !(r.velo > 0) || isFoul(r.res) || !clips.has(r.n)) continue;
+    if (!pid || !clips.has(r.n)) continue;
     const list = by.get(pid);
     if (list) list.push(r); else by.set(pid, [r]);
   }
-  for (const [pid, list] of by) by.set(pid, list.sort((a, b) => b.velo - a.velo || a.at - b.at).slice(0, REEL_SIZE));
-  return by;
+  const out = new Map<string, HitTraxReviewRow[]>();
+  for (const [pid, list] of by) {
+    const keep = new Set(
+      list.filter((r) => r.velo > 0 && !isFoul(r.res))
+        .sort((a, b) => b.velo - a.velo || a.at - b.at)
+        .slice(0, REEL_SIZE),
+    );
+    if (withStars) for (const r of list) if (r.starred) keep.add(r);
+    if (keep.size) out.set(pid, orderRows([...keep], 'ev'));
+  }
+  return out;
+}
+
+/** Starred swings a Quick Save adds on top of the top REEL_SIZE. */
+export function starredAdded(withStars: Map<string, HitTraxReviewRow[]>, top: Map<string, HitTraxReviewRow[]>): number {
+  let n = 0;
+  for (const [pid, list] of withStars) n += list.length - (top.get(pid)?.length ?? 0);
+  return n;
 }
 
 /** "HitTrax Top 5 — Dec 10" (Quick Save) or "HitTrax 3 Swings — Dec 10" (picked). */
@@ -247,7 +267,7 @@ export function SwingVideosPanel({ videos, rowCount }: { videos: SwingVideos; ro
               )}
               {clips.size > 0 && (
                 <p className={`${styles.small} ${styles.muted}`} style={{ margin: '6px 0 0' }}>
-                  When you save, choose <strong>Quick Save</strong> (each athlete&apos;s top {REEL_SIZE} exit velo),{' '}
+                  When you save, choose <strong>Quick Save</strong> (each athlete&apos;s top {REEL_SIZE} exit velo plus any swings starred ★ in the live list),{' '}
                   <strong>Select Save</strong> (pick the swings for each video) or save without videos.
                   Videos play at half speed with every frame kept and go to the athlete&apos;s Hitting videos.
                 </p>
@@ -385,12 +405,14 @@ export function SwingClipPlayer({
 /* ── Save: Quick / Select / no videos ── */
 
 export function SaveChoiceDialog({
-  title, text, quickCount, busy, onQuick, onSelect, onNone, onCancel,
+  title, text, quickCount, starredCount = 0, busy, onQuick, onSelect, onNone, onCancel,
 }: {
   title: string;
   text: React.ReactNode;
   /** Athletes who'd get a Quick Save video. */
   quickCount: number;
+  /** Starred swings the Quick Save videos add on top of the top 5s. */
+  starredCount?: number;
   busy: boolean;
   onQuick: () => void;
   onSelect: () => void;
@@ -408,7 +430,7 @@ export function SaveChoiceDialog({
             <span className={styles.choiceSub}>
               {quickCount === 0
                 ? 'No swings with video to use.'
-                : `Top ${REEL_SIZE} exit velo for each athlete (no fouls) · ${quickCount} video${quickCount === 1 ? '' : 's'}`}
+                : `Top ${REEL_SIZE} exit velo for each athlete (no fouls)${starredCount ? ` + ${starredCount} starred swing${starredCount === 1 ? '' : 's'}` : ''} · ${quickCount} video${quickCount === 1 ? '' : 's'}`}
             </span>
           </button>
           <button type="button" className={styles.choiceBtn} onClick={onSelect} disabled={busy}>
@@ -541,7 +563,7 @@ export function SwingPicker({
           </div>
         </div>
         <p className={`${styles.small} ${styles.muted}`} style={{ margin: '0 0 8px' }}>
-          Each athlete starts with their top {REEL_SIZE} exit velo. Tick swings to add them (up to {MAX_PICKED}), untick to take them out,
+          Each athlete starts with their top {REEL_SIZE} exit velo plus any swings starred (★) in the live list. Tick swings to add them (up to {MAX_PICKED}), untick to take them out,
           or press <strong>No video</strong> to skip that athlete. Each swing plays for {CLIP_SECONDS} s (half speed).
         </p>
         {err && <div className={styles.errorBox} style={{ marginTop: 0 }}>{err}</div>}
@@ -551,6 +573,7 @@ export function SwingPicker({
             const list = orderRows(byAthlete.get(pid) ?? [], order);
             const sel = new Set(chosen[pid] ?? []);
             const full = sel.size >= MAX_PICKED;
+            const hasStars = list.some((r) => r.starred);
             return (
               <section key={pid} className={styles.pickBlock}>
                 <div className={styles.row} style={{ marginBottom: 8 }}>
@@ -564,7 +587,7 @@ export function SwingPicker({
                   {list.length > 0 && (
                     <>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => setChosen((c) => ({ ...c, [pid]: (quick.get(pid) ?? []).map((r) => r.n) }))}>
-                        Top {REEL_SIZE}
+                        Top {REEL_SIZE}{hasStars ? ' + ★' : ''}
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => setChosen((c) => ({ ...c, [pid]: [] }))} disabled={sel.size === 0}>
                         No video
@@ -604,7 +627,10 @@ export function SwingPicker({
                                   aria-label={`Put row ${r.n} in ${nameFor(pid)}’s video`}
                                 />
                               </td>
-                              <td>{r.n}</td>
+                              <td>
+                                {r.n}
+                                {r.starred && <span className={styles.starMark} title="Starred in the live list"><StarIcon on /></span>}
+                              </td>
                               <td>{fmtTime(r.at)}</td>
                               <td className={styles.num}>{r.velo > 0 ? r.velo.toFixed(1) : '—'}</td>
                               <td className={styles.num}>{r.velo > 0 && r.la != null ? Math.round(r.la) : '—'}</td>

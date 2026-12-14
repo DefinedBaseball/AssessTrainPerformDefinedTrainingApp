@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LeaderboardsService } from '../leaderboards/leaderboards.service';
+import { cleanPitchFields, describeRange, describeReading, isPossibleReading, withPossible } from '../../common/metric-limits';
 
 @Injectable()
 export class MetricsService {
@@ -20,6 +21,9 @@ export class MetricsService {
     recordedAt: Date;
     rawData?: string;
   }) {
+    if (!isPossibleReading(data.metricType, data.value)) {
+      throw new BadRequestException(`${describeReading(data.metricType, data.value)} can't be real (possible: ${describeRange(data.metricType)})`);
+    }
     const metric = await this.prisma.metric.create({ data });
 
     // Auto-recompute leaderboard for this player's grad year
@@ -37,6 +41,8 @@ export class MetricsService {
     recordedAt: Date;
     rawData?: string;
   }[]) {
+    /* Readings that can't be real are left out (common/metric-limits). */
+    metrics = metrics.filter((m) => isPossibleReading(m.metricType, m.value));
     const result = await this.prisma.metric.createMany({ data: metrics });
 
     // Auto-recompute leaderboard for all affected players' grad years
@@ -107,7 +113,7 @@ export class MetricsService {
     }
 
     const metrics = await this.prisma.metric.findMany({
-      where,
+      where: withPossible(where),
       orderBy: { recordedAt: 'desc' },
       take: options?.latest ? 1 : undefined,
     });
@@ -133,7 +139,7 @@ export class MetricsService {
           ? { source }
           : {};
     return this.prisma.metric.findMany({
-      where: { playerId, metricType, ...sourceFilter },
+      where: withPossible({ playerId, metricType, ...sourceFilter }),
       orderBy: { recordedAt: 'asc' },
       select: { value: true, recordedAt: true },
     });
@@ -152,7 +158,7 @@ export class MetricsService {
           ? { source }
           : {};
     const rows = await this.prisma.metric.findMany({
-      where: { playerId, metricType: { in: metricTypes }, ...sourceFilter },
+      where: withPossible({ playerId, metricType: { in: metricTypes }, ...sourceFilter }),
       orderBy: { recordedAt: 'asc' },
       select: { metricType: true, value: true, recordedAt: true },
     });
@@ -196,7 +202,7 @@ export class MetricsService {
       where.recordedAt = { gte: new Date(options.from), lte: new Date(options.to) };
     }
     return this.prisma.metric.findMany({
-      where,
+      where: withPossible(where),
       // `id` tiebreaker after `recordedAt` so old-style HitTrax data
       // (every aggregate stamped to the same `lastDate`) comes back
       // in insertion order — which mirrors CSV row order — letting
@@ -252,7 +258,7 @@ export class MetricsService {
     }
 
     const metrics = await this.prisma.metric.findMany({
-      where,
+      where: withPossible(where),
       orderBy: { recordedAt: 'asc' },
       select: { id: true, value: true, recordedAt: true, rawData: true },
     });
@@ -262,6 +268,9 @@ export class MetricsService {
       try {
         pitchData = m.rawData ? JSON.parse(m.rawData) : {};
       } catch { /* ignore parse errors */ }
+      /* Spin / break / release readings that can't be real (saved before
+         uploads started blanking them) are blanked here too. */
+      pitchData = cleanPitchFields(pitchData)?.pitch ?? pitchData;
       return {
         id: m.id,
         velocity: m.value,
@@ -291,7 +300,7 @@ export class MetricsService {
     if (source) where.source = source;
     if (uploadIds?.length) where.uploadId = { in: uploadIds };
 
-    const metrics = await this.prisma.metric.findMany({ where });
+    const metrics = await this.prisma.metric.findMany({ where: withPossible(where) });
 
     // Group by metricType → compute avg, max, count
     const grouped: Record<string, number[]> = {};

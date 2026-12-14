@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, BadRequestException, Logger, ForbiddenEx
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { syncReportMetricsFor } from './report-metrics.util';
+import { typedValueProblems } from './typed-limits';
 import { LeaderboardsService } from '../leaderboards/leaderboards.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import type { JwtPayload } from '../auth/jwt.util';
@@ -31,6 +32,15 @@ function parseContent(raw: string | null | undefined): Record<string, any> {
 /** A copy of the report with coach-only content removed. Returns the input
  *  untouched when there is nothing to strip, so unchanged rows aren't
  *  re-serialized. */
+/** Refuse a save that types a number no athlete can produce (950 for 95.0)
+ *  -- see typed-limits. Only values that changed from `prev` are checked. */
+function assertPossibleTyped(reportType: string, next: Record<string, any>, prev?: Record<string, any>) {
+  const problems = typedValueProblems(reportType, next, prev);
+  if (problems.length) {
+    throw new BadRequestException(`Check ${problems.length === 1 ? 'this number' : 'these numbers'} — ${problems.join('; ')}. Nothing was saved.`);
+  }
+}
+
 export function redactForPlayer<T extends { content?: string | null }>(report: T): T {
   if (!report?.content) return report;
   const content = parseContent(report.content);
@@ -60,6 +70,7 @@ export class ReportsService {
     notes?: string;
     videoIds?: string;
   }) {
+    assertPossibleTyped(data.reportType, parseContent(data.content));
     const report = await this.prisma.report.create({ data });
     await this.syncReportMetrics(report);
     void this.recomputeLeaderboardFor(report.playerId);
@@ -109,6 +120,10 @@ export class ReportsService {
   }
 
   async update(id: string, data: { title?: string; content?: string; notes?: string; videoIds?: string }) {
+    if (data.content !== undefined) {
+      const current = await this.prisma.report.findUnique({ where: { id }, select: { reportType: true, content: true } });
+      if (current) assertPossibleTyped(current.reportType, parseContent(data.content), parseContent(current.content));
+    }
     const report = await this.prisma.report.update({ where: { id }, data });
     await this.syncReportMetrics(report);
     void this.recomputeLeaderboardFor(report.playerId);
@@ -142,6 +157,7 @@ export class ReportsService {
         if (value === null) delete content[key];
         else content[key] = value;
       }
+      assertPossibleTyped(current.reportType, content, parseContent(current.content));
       return tx.report.update({
         where: { id },
         data: {
@@ -261,14 +277,14 @@ export class ReportsService {
    */
   private async withReportLock<T>(
     id: string,
-    fn: (tx: Prisma.TransactionClient, current: { content: string; videoIds: string | null }) => Promise<T>,
+    fn: (tx: Prisma.TransactionClient, current: { content: string; videoIds: string | null; reportType: string }) => Promise<T>,
   ): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await this.prisma.$transaction(async (tx) => {
           const current = await tx.report.findUnique({
             where: { id },
-            select: { content: true, videoIds: true },
+            select: { content: true, videoIds: true, reportType: true },
           });
           if (!current) throw new NotFoundException('Report not found');
           return fn(tx, current);

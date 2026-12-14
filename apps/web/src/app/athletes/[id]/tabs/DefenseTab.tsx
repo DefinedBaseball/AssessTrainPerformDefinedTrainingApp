@@ -1,6 +1,7 @@
 'use client';
 
 import { MoveLogo } from '@/components/brand/VendorLogos';
+import { blankImpossibleTyped } from '@/lib/metric-limits';
 import { rem } from '@/lib/rem';
 import { PendingVideoCards, useUploadQueue } from '@/lib/upload-queue';
 import { useState, useMemo, useEffect, useRef } from 'react';
@@ -1991,7 +1992,7 @@ export function CatchingSubTab({
   const catchingAssessment = useMemo<CatchingAssessment | null>(() => {
     if (!selectedReport?.content) return null;
     try {
-      const parsed = JSON.parse(selectedReport.content);
+      const parsed = blankImpossibleTyped(JSON.parse(selectedReport.content));
       if (parsed.catchingAssessment) return parsed.catchingAssessment as CatchingAssessment;
     } catch { /* skip */ }
     return null;
@@ -2476,7 +2477,7 @@ export function InfieldSubTab({
   const infieldAssessment = useMemo<InfieldAssessment | null>(() => {
     if (!selectedReport?.content) return null;
     try {
-      const parsed = JSON.parse(selectedReport.content);
+      const parsed = blankImpossibleTyped(JSON.parse(selectedReport.content));
       if (parsed.infieldAssessment) return parsed.infieldAssessment as InfieldAssessment;
     } catch { /* skip */ }
     return null;
@@ -2908,7 +2909,7 @@ export function OutfieldSubTab({
   const outfieldAssessment = useMemo<OutfieldAssessment | null>(() => {
     if (!selectedReport?.content) return null;
     try {
-      const parsed = JSON.parse(selectedReport.content);
+      const parsed = blankImpossibleTyped(JSON.parse(selectedReport.content));
       if (parsed.outfieldAssessment) return parsed.outfieldAssessment as OutfieldAssessment;
     } catch { /* skip */ }
     return null;

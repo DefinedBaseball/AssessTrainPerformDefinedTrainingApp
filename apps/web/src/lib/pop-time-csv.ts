@@ -9,6 +9,7 @@
  * header name (case / spacing ignored), so a re-ordered export still reads.
  * Rows with no usable pop time (0.00 -- a misfire) are skipped and counted.
  */
+import { isPossibleReading } from './metric-limits';
 export interface PopTimeThrow { pop: string; exchange: string; velocity: string }
 export interface PopTimeCsv { throws: PopTimeThrow[]; skipped: number; catcher: string | null }
 
@@ -47,14 +48,16 @@ export function parsePopTimeCsv(text: string): PopTimeCsv {
     const c = splitCsvLine(line);
     const pop = c[popI] ?? '';
     const popN = parseFloat(pop);
-    if (!Number.isFinite(popN) || popN <= 0) { skipped++; continue; }
-    const pick = (i: number) => {
+    /* A pop time no catcher can throw (a device misread) skips the throw;
+       an impossible exchange / velo is left blank (lib/metric-limits). */
+    if (!Number.isFinite(popN) || popN <= 0 || !isPossibleReading('pop_time', popN)) { skipped++; continue; }
+    const pick = (i: number, metric: string) => {
       if (i < 0) return '';
       const v = c[i] ?? '';
       const n = parseFloat(v);
-      return Number.isFinite(n) && n > 0 ? v : '';
+      return Number.isFinite(n) && n > 0 && isPossibleReading(metric, n) ? v : '';
     };
-    throws.push({ pop, exchange: pick(exI), velocity: pick(veloI) });
+    throws.push({ pop, exchange: pick(exI, 'exchange_time'), velocity: pick(veloI, 'catcher_velo') });
     if (!catcher && catcherI >= 0 && c[catcherI]) catcher = c[catcherI];
   }
   if (throws.length === 0) throw new Error('No throws with a pop time were found in that file.');

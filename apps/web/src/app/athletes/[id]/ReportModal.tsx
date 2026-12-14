@@ -1775,7 +1775,7 @@ export function CatchingForm({ data, setData }: { data: CatchingFormData; setDat
       setPopCsvMsg({
         ok: true,
         text: `Loaded ${throws.length} throw${throws.length === 1 ? '' : 's'} from ${file.name}`
-          + (skipped ? ` · ${skipped} row${skipped === 1 ? '' : 's'} without a pop time skipped` : '')
+          + (skipped ? ` · ${skipped} row${skipped === 1 ? '' : 's'} without a real pop time skipped` : '')
           + '. Save to keep it.',
       });
     } catch (e: any) {

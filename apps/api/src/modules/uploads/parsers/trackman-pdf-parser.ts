@@ -1,5 +1,6 @@
 import { ParseResult, ParsedMetric } from './base-parser';
 import { PdfTextItem, PdfPage, PdfDot, PdfLine, pushAggregates, buildColorMap, readTrackmanCharts } from './trackman-pdf-pitches';
+import { cleanPitchFields } from '../../../common/metric-limits';
 export type { PdfTextItem, PdfPage } from './trackman-pdf-pitches';
 
 /**
@@ -631,14 +632,19 @@ export function buildTrackmanPdfResult(
         pitchCall: null, pitchNo: i + 1, pitcherThrows: null,
         pdfSource: true,        // → Pitching tab renders these non-interactive
       };
-      pitches.push(pitch);
+      /* A misread table cell can't become a pitch nobody throws
+         (common/metric-limits): impossible velo drops the pitch, any other
+         impossible field is blanked before the averages are taken. */
+      const clean = cleanPitchFields(pitch);
+      if (!clean) continue;
+      pitches.push(clean.pitch);
       success.push({
         playerName,
         metricType: 'trackman_pitch',
-        value: pitch.relSpeed,
+        value: clean.pitch.relSpeed,
         unit: 'mph',
         recordedAt,
-        rawData: pitch,
+        rawData: clean.pitch,
       });
     }
   }

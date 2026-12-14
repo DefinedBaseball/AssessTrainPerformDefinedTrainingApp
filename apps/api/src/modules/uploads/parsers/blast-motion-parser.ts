@@ -1,4 +1,5 @@
 import { VendorParser, ParseResult, ParsedMetric } from './base-parser';
+import { isPossibleReading } from '../../../common/metric-limits';
 
 /**
  * Blast Motion CSV Parser
@@ -116,6 +117,12 @@ export class BlastMotionParser implements VendorParser {
         if (!target) continue;
         const num = parseFloat(value);
         if (!Number.isFinite(num)) continue;
+        /* One impossible swing (a sensor glitch) would become the session
+           max or drag its mean -- leave that reading out. */
+        if (!isPossibleReading(target === 'bat_speed_raw' ? 'max_bat_speed' : target, num)) {
+          errors.push({ row: i + 1, message: `Left out: ${csvCol.trim()} ${num} can't be real` });
+          continue;
+        }
         if (!buckets[target]) buckets[target] = [];
         buckets[target].push(num);
       }

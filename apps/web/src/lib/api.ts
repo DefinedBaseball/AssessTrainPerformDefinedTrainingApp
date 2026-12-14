@@ -3774,6 +3774,8 @@ export interface HitTraxPitch {
   late: boolean;
   playerId: string | null;
   removed?: boolean;
+  /** Starred in the live list: always goes in the athlete's video. */
+  starred?: boolean;
 }
 
 export interface HitTraxSavedAthlete {
@@ -3819,6 +3821,8 @@ export interface HitTraxReviewRow {
   playerId: string | null; localId: number | null;
   how: 'counter' | 'time' | 'tee' | 'selection';
   warn: string | null;
+  /** Starred in the live list (absent from servers before stars existed). */
+  starred?: boolean;
 }
 
 export interface HitTraxReview {

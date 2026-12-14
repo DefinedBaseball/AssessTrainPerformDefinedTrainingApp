@@ -37,6 +37,9 @@ import { schoolKey } from '../src/modules/high-schools/high-schools.service';
 import { MN_HIGH_SCHOOLS } from '../src/modules/high-schools/mn-high-schools.data';
 import { collegeKey } from '../src/modules/colleges/colleges.service';
 import { NCAA_COLLEGES } from '../src/modules/colleges/ncaa-colleges.data';
+import { isPossibleReading, cleanPitchFields, describeReading, describeRange, withPossible, POSSIBLE_ONLY, keepPossible } from '../src/common/metric-limits';
+import { typedValueProblems } from '../src/modules/reports/typed-limits';
+import { extractReportMetrics } from '../src/modules/reports/report-metrics.util';
 import { defaultLiftingConfig, validateLiftingConfig, validateMetrics, LIFTING_CATALOG, mergeCatalog, humanizeMetricKey, humanizeTestCode, validatePlayerIds } from '../src/modules/lifting/lifting-catalog';
 
 interface TestResult {
@@ -1003,6 +1006,20 @@ async function hittraxTests() {
     assertEqual(by(7).playerId, null, 'removed → nobody');
     assertEqual(m.unmatchedLocalIds.length, 0, 'every live pitch matched');
     assertEqual(selectionAt(sel, t0), null, 'nobody before first pick');
+    assert(m.rows.every(r => r.starred === false), 'nothing starred');
+  });
+  await test('HitTrax match: a star in the live list reaches the CSV row (not when removed)', () => {
+    const p = parseHitTraxCsv(csv, CST);
+    const t0 = Date.UTC(2026, 11, 2, 22, 0, 0);
+    const live = [
+      { localId: 1, p: 1, at: t0 + 10_000, kind: 'contact', ev: 80.5, la: 12, playerId: 'A', removed: false, starred: true },
+      { localId: 3, p: 3, at: t0 + 30_000, kind: 'contact', ev: 70.0, la: -5, playerId: 'B', removed: false },
+      { localId: 4, p: null, at: t0 + 40_000, kind: 'tee', ev: 55.5, la: 30, playerId: 'B', removed: false, starred: true },
+      { localId: 6, p: 5, at: t0 + 60_000, kind: 'contact', ev: 88.8, la: 15, playerId: 'B', removed: true, starred: true },
+    ];
+    const m = matchCapture(p.rows, live, [{ at: t0, playerId: 'A' }], { from: t0 + 5_000, to: t0 + 65_000 });
+    const starred = m.rows.filter(r => r.starred).map(r => r.n).join(',');
+    assertEqual(starred, '2,5', 'P1 + the tee swing starred; the removed one is not');
   });
   await test('HitTrax match: counter off → by time, EV mismatch warns', () => {
     const p = parseHitTraxCsv(csv, CST);
@@ -1041,6 +1058,9 @@ async function hittraxTests() {
     assertEqual(sessionLabel(Date.UTC(2026, 11, 3, 0, 39), Date.UTC(2026, 11, 3, 1, 6), 'America/Chicago'), 'Dec 2 · 6:39–7:06 PM', 'label');
     const c = cleanPitch({ localId: 3, p: 12, at: 1000, kind: 'contact', ev: 85.5, la: -100, playerId: 'x' }, 0, 2000);
     assertEqual(c.la, null, 'out-of-range LA dropped');
+    assertEqual(c.starred, false, 'not starred unless sent');
+    assertEqual(cleanPitch({ localId: 3, at: 1000, kind: 'contact', starred: true }, 0, 2000).starred, true, 'star kept');
+    assertEqual(cleanPitch({ localId: 3, at: 1000, kind: 'contact', starred: 'yes' }, 0, 2000).starred, false, 'only true stars');
     let threw = false;
     try { cleanPitch({ localId: 1, at: 5000, kind: 'contact' }, 0, 2000); } catch { threw = true; }
     assert(threw, 'time outside capture rejected');
@@ -1269,6 +1289,112 @@ async function collegeTests() {
   });
 }
 
+// ─── Possible ranges (common/metric-limits) ──────────────────────────────
+
+async function metricLimitsTests() {
+  await test('Possible ranges: real readings pass, impossible ones fail', () => {
+    assert(isPossibleReading('max_exit_velo', 118.62), 'hardest real Full Swing EV on file');
+    assert(!isPossibleReading('max_exit_velo', 950), '950 mph EV');
+    assert(isPossibleReading('smash_factor', 2.04), 'real Full Swing smash 2.04');
+    assert(isPossibleReading('launch_angle', -78.54), 'real HitTrax chopper');
+    assert(!isPossibleReading('pop_time', 0.19), 'pop time 0.19 s');
+    assert(!isPossibleReading('sprint_60', 68), '60 yd in 68 s (typo for 6.8)');
+    assert(isPossibleReading('jump_height', 9999), 'metrics without a range are untouched');
+    assert(!isPossibleReading('max_exit_velo', NaN), 'NaN');
+    assertEqual(describeReading('max_exit_velo', 950), 'Exit Velo 950 mph', 'reading text');
+    assertEqual(describeRange('pop_time'), '1.2 to 6 s', 'range text');
+  });
+
+  await test('TrackMan pitch: impossible field blanked, impossible velo drops the pitch', () => {
+    const ok = cleanPitchFields({ relSpeed: 88, spinRate: 99999, horzBreak: 12, pitchType: 'Fastball' });
+    assertEqual(ok?.pitch.spinRate, null, 'spin blanked');
+    assertEqual(ok?.pitch.horzBreak, 12, 'break kept');
+    assertEqual(ok?.blanked.join(), 'spinRate', 'blanked list');
+    assertEqual(cleanPitchFields({ relSpeed: 880 }), null, 'velo 880 drops the pitch');
+    assertEqual(cleanPitchFields({ relSpeed: 88, tilt: '1:30' })?.blanked.length, 0, 'text fields untouched');
+  });
+
+  await test('HitTrax upload: a ball with impossible exit velo is left out entirely', () => {
+    const bad = { ...HITTRAX_ROWS[0], 'Velo': '950.2' };
+    const out = new HitTraxParser().parse([bad, HITTRAX_ROWS[0]], new Date('2026-12-12'));
+    const evs = out.success.filter((m) => m.metricType === 'max_exit_velo').map((m) => m.value);
+    assert(!evs.includes(950.2), 'no 950 EV');
+    assert(evs.length === 1, `the good ball is kept (${evs.length})`);
+    assert(out.errors.some((e) => /950\.2 mph can't be real/.test(e.message)), 'reason given');
+  });
+
+  await test('Blast upload: one glitched swing cannot become the session max', () => {
+    const rows = [
+      { 'Player Name': 'John Smith', 'Date': '2026-04-01', 'Bat Speed (mph)': '72.5' },
+      { 'Player Name': 'John Smith', 'Date': '2026-04-01', 'Bat Speed (mph)': '720' },
+      { 'Player Name': 'John Smith', 'Date': '2026-04-01', 'Bat Speed (mph)': '70.5' },
+    ];
+    const out = new BlastMotionParser().parse(rows, new Date('2026-04-01'));
+    assertEqual(out.success.find((m) => m.metricType === 'max_bat_speed')?.value, 72.5, 'max');
+    assertEqual(out.success.find((m) => m.metricType === 'avg_bat_speed')?.value, 71.5, 'avg of the two real swings');
+  });
+
+  await test('TrackMan CSV: impossible pitch dropped, impossible spin blanked before averages', () => {
+    const rows = [
+      { 'Pitcher': 'Test, Arm', 'TaggedPitchType': 'Fastball', 'RelSpeed': '88', 'SpinRate': '2200' },
+      { 'Pitcher': 'Test, Arm', 'TaggedPitchType': 'Fastball', 'RelSpeed': '880', 'SpinRate': '2250' },
+      { 'Pitcher': 'Test, Arm', 'TaggedPitchType': 'Fastball', 'RelSpeed': '90', 'SpinRate': '45000' },
+    ];
+    const out = new TrackmanParser().parse(rows, new Date('2026-12-12'));
+    const pitches = out.success.filter((m) => m.metricType === 'trackman_pitch');
+    assertEqual(pitches.map((m) => m.value).join(), '88,90', 'pitches kept');
+    assertEqual(out.success.find((m) => m.metricType === 'fb_max_velo')?.value, 90, 'max FB velo');
+    assertEqual(out.success.find((m) => m.metricType === 'spin_rate')?.value, 2200, 'spin avg ignores 45,000');
+  });
+
+  await test('Upload save: impossible rows left out with a note naming them', () => {
+    const row = (metricType: string, value: number, rawData = '') => ({ metricType, value, rawData });
+    const { kept, note } = keepPossible([
+      row('max_exit_velo', 95.1), row('max_exit_velo', 951), row('launch_angle', 12),
+      row('trackman_pitch', 88, JSON.stringify({ relSpeed: 88, spinRate: 99999 })),
+      row('max_exit_velo', NaN),
+    ]);
+    assertEqual(kept.map((m) => m.value).join(), '95.1,12,88', 'kept rows');
+    assertEqual(JSON.parse(kept[2].rawData).spinRate, null, 'pitch spin blanked');
+    assert(!!note && /1 × Exit Velo \(e\.g\. Exit Velo 951 mph; possible: 0 to 130 mph\)/.test(note), `note: ${note}`);
+    assert(!!note && /1 impossible pitch field/.test(note), 'pitch note');
+    assertEqual(keepPossible([row('max_exit_velo', 95)]).note, null, 'no note when all fine');
+  });
+
+  await test('Typed report numbers: impossible new values refused, old ones and blanks let through', () => {
+    const hit = (ev: unknown) => ({ manualHitTrax: { max_exit_velo: ev } });
+    assertEqual(typedValueProblems('HITTING', hit('950')).join(), "HitTrax Max Exit Velo 950 isn't possible (0 to 130 mph)", 'new report');
+    assertEqual(typedValueProblems('HITTING', hit(95), hit(950)).length, 0, 'fixed value');
+    assertEqual(typedValueProblems('HITTING', hit(950), hit(950)).length, 0, 'unchanged old value does not block other edits');
+    assertEqual(typedValueProblems('HITTING', hit(''), undefined).length, 0, 'blank');
+    assertEqual(typedValueProblems('HITTING', hit(0), undefined).length, 0, 'zero = blank');
+    assertEqual(typedValueProblems('PITCHING', { manualPitchMax: { Fastball: 920 } })[0], "Fastball Max Velo 920 isn't possible (0 to 110 mph)", 'pitch max');
+    assertEqual(typedValueProblems('CATCHING', { catchingAssessment: { throwing: { popTime2B: { best: '0.19' } } } })[0], "Pop Time 0.19 isn't possible (1.2 to 6 s)", 'pop time');
+    assertEqual(typedValueProblems('INFIELD', { infieldAssessment: { manualSnapshot: { range: { primary: '68' } } } })[0], "60 Yard Dash 68 isn't possible (5 to 15 s)", 'sprint');
+    assertEqual(typedValueProblems('STRENGTH', { strengthConditioning: { speed: { sixty: '6.9', ten: '1.6' } } }).length, 0, 'real times pass');
+    const pop = (attempts: unknown[]) => ({ catchingAssessment: { throwing: { popTime2B: { attempts, best: 1.95 } } } });
+    assertEqual(typedValueProblems('CATCHING', pop(['1.95', '', '21.0'])).join(), "Pop Time attempt 21 isn't possible (1.2 to 6 s)", 'one bad attempt');
+    assertEqual(typedValueProblems('CATCHING', pop(['1.95', '2.01', '21.0']), pop(['1.95', '', '21.0'])).length, 0, 'old bad attempt, other box edited');
+  });
+
+  await test('Saved impossible typed numbers never reach a trend point', () => {
+    const got = extractReportMetrics('HITTING', { manualHitTrax: { max_exit_velo: 950, avg_exit_velo: 88 } });
+    assert(!got.some((m) => m.metricType === 'max_exit_velo'), 'no 950 trend point');
+    assert(got.some((m) => m.metricType === 'avg_exit_velo' && m.value === 88), 'the good value still syncs');
+    const fb = extractReportMetrics('PITCHING', { manualPitchMax: { Fastball: 920, Sinker: 88 } });
+    assertEqual(fb.find((m) => m.metricType === 'fb_max_velo')?.value, 88, 'fastball family max skips 920');
+  });
+
+  await test('withPossible keeps the query and adds the range filter', () => {
+    const w = withPossible({ playerId: 'p', AND: { source: 'X' } });
+    assertEqual(w.playerId, 'p', 'where kept');
+    assertEqual(w.AND.length, 2, 'existing AND kept');
+    assertEqual(w.AND[1], POSSIBLE_ONLY, 'range filter added');
+    const ev = POSSIBLE_ONLY.NOT.OR.find((c) => c.metricType === 'max_exit_velo');
+    assertEqual(JSON.stringify(ev?.OR), JSON.stringify([{ value: { lt: 0 } }, { value: { gt: 130 } }]), 'exit velo bounds');
+  });
+}
+
 async function run() {
   console.log('Running API unit tests...\n');
 
@@ -1293,6 +1419,7 @@ async function run() {
   await academyPercentileTests();
   await highSchoolTests();
   await collegeTests();
+  await metricLimitsTests();
 
   console.log('\n' + '='.repeat(60));
   for (const r of results) {

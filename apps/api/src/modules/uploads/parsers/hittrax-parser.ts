@@ -1,6 +1,7 @@
 import { VendorParser, ParseResult, ParsedMetric, ParseContext } from './base-parser';
 import { parseDeviceDate } from './wall-clock';
 import { poiFromRow } from './hittrax-poi-parser';
+import { describeRange, isPossibleReading } from '../../../common/metric-limits';
 
 /**
  * HitTrax CSV Parser
@@ -145,6 +146,13 @@ export class HitTraxParser implements VendorParser {
          row that didn't produce a batted ball as not-a-data-point for
          all three aggregates. */
       if (!Number.isFinite(velo) || velo === 0) continue;
+      /* An exit velo no ball can have (common/metric-limits) means HitTrax
+         misread the whole ball -- its LA / distance / spray / POI are
+         suspect too, so the row is left out entirely. */
+      if (!isPossibleReading('max_exit_velo', velo)) {
+        errors.push({ row: i + 1, message: `Left out: exit velo ${velo} mph can't be real (possible: ${describeRange('max_exit_velo')})`, rawData: row });
+        continue;
+      }
 
       lastDate = rowDate;
       lastPlayerName = playerName;

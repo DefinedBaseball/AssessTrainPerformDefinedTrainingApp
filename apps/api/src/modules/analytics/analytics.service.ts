@@ -10,6 +10,7 @@ import {
   type DataSetColumn, type DataSetRow,
 } from './player-data';
 import { isPossiblePoi } from '../uploads/parsers/hittrax-poi-parser';
+import { cleanPitchFields, withPossible } from '../../common/metric-limits';
 
 export { aggregateDaily } from './player-data';
 
@@ -104,12 +105,12 @@ export class AnalyticsService {
     const players = await this.prisma.player.findMany({ select: { id: true, birthDate: true, gradYear: true } });
     const athletes = new Map<string, PercentileAthlete>(players.map((p) => [p.id, { birthDate: p.birthDate, gradYear: p.gradYear }]));
     const results = await this.prisma.metric.findMany({
-      where: {
+      where: withPossible({
         metricType: { in: PERCENTILE_METRICS.map((m) => m.key) },
         source: { startsWith: 'REPORT_' },
         value: { gt: 0 },
         ...(since ? { recordedAt: { gte: since } } : {}),
-      },
+      }),
       select: { playerId: true, metricType: true, value: true, recordedAt: true },
     });
     const byMetric = new Map<string, { playerId: string; value: number; at: Date }[]>();
@@ -155,6 +156,9 @@ export class AnalyticsService {
       for (const r of rows) {
         let raw: Record<string, unknown> | null = null;
         try { raw = r.rawData ? JSON.parse(r.rawData) : null; } catch { raw = null; }
+        /* Impossible pitch fields (saved before uploads blanked them) are
+           blanked here too; an impossible velo drops the pitch. */
+        raw = raw ? cleanPitchFields(raw)?.pitch ?? null : null;
         const v = tmPitchValue(raw, s.metricType);
         if (v != null) out.push({ playerId: r.playerId, date: r.recordedAt, value: v });
       }
@@ -163,7 +167,7 @@ export class AnalyticsService {
     if (s.source === BATTED_SOURCE) {
       const isPoi = s.metricType === 'poi_depth';
       const rows = await this.prisma.metric.findMany({
-        where: { playerId: { in: playerIds }, source: { in: BATTED_BALL_SOURCES }, metricType: s.metricType, ...(dateFilter ? { recordedAt: dateFilter } : {}) },
+        where: withPossible({ playerId: { in: playerIds }, source: { in: BATTED_BALL_SOURCES }, metricType: s.metricType, ...(dateFilter ? { recordedAt: dateFilter } : {}) }),
         orderBy: { recordedAt: 'asc' },
         select: { playerId: true, recordedAt: true, value: true, ...(isPoi ? { rawData: true } : {}) },
       });
@@ -179,7 +183,7 @@ export class AnalyticsService {
     }
     if (s.source === REPORTS_SOURCE) {
       const rows = await this.prisma.metric.findMany({
-        where: { playerId: { in: playerIds }, metricType: s.metricType, source: { startsWith: 'REPORT_' }, ...(dateFilter ? { recordedAt: dateFilter } : {}) },
+        where: withPossible({ playerId: { in: playerIds }, metricType: s.metricType, source: { startsWith: 'REPORT_' }, ...(dateFilter ? { recordedAt: dateFilter } : {}) }),
         orderBy: { recordedAt: 'asc' },
         select: { playerId: true, recordedAt: true, value: true },
       });
@@ -704,12 +708,12 @@ export class AnalyticsService {
         // Metric source: respect dateFilter (which in REPORTS mode is derived
         // from the selected reports' createdAt span, see buildReportDateFilter).
         const metrics = await this.prisma.metric.findMany({
-          where: {
+          where: withPossible({
             playerId,
             source: s.source,
             metricType: s.metricType,
             ...(dateFilter ? { recordedAt: dateFilter } : {}),
-          },
+          }),
           orderBy: { recordedAt: 'asc' },
         });
         return {
@@ -787,12 +791,12 @@ export class AnalyticsService {
         const metrics = extra
           ? extra.map((p) => ({ recordedAt: p.date, value: p.value }))
           : await this.prisma.metric.findMany({
-            where: {
+            where: withPossible({
               playerId: { in: peerIds },
               source: s.source,
               metricType: s.metricType,
               ...(dateFilter ? { recordedAt: dateFilter } : {}),
-            },
+            }),
             select: { recordedAt: true, value: true },
           });
 

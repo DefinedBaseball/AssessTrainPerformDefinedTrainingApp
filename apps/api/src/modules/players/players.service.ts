@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
+import { withPossible } from '../../common/metric-limits';
 import { randomBytes } from 'crypto';
 
 /** Profile tabs a coach may hide (matches the web tab keys). Summary and
@@ -680,7 +681,7 @@ export class PlayersService {
   async getTopMetrics(playerId: string) {
     // Get every metric for the player (sorted newest-first).
     const metrics = await this.prisma.metric.findMany({
-      where: { playerId },
+      where: withPossible({ playerId }),   // impossible readings never top a list
       orderBy: { recordedAt: 'desc' },
     });
 
