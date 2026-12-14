@@ -157,7 +157,8 @@ export function PlayerDataPane() {
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = [...players].sort((a, b) => `${a.lastName} ${a.firstName}`.localeCompare(`${b.lastName} ${b.firstName}`));
-    return (q ? list.filter((p) => `${p.firstName} ${p.lastName}`.toLowerCase().includes(q)) : list).slice(0, 12);
+    // Every athlete -- the list scrolls; typing narrows it.
+    return q ? list.filter((p) => `${p.firstName} ${p.lastName}`.toLowerCase().includes(q)) : list;
   }, [players, query]);
 
   const sections = useMemo(() => {

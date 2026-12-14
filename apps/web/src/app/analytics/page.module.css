@@ -1118,7 +1118,7 @@
 .pdLabel { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
 .pdMatches {
   position: absolute; top: 100%; left: 0; right: 0; z-index: 30; margin-top: 4px;
-  max-height: 300px; overflow: auto; padding: 4px;
+  max-height: min(420px, 60vh); overflow: auto; padding: 4px;
   background: #1f2024; border: 1px solid var(--border); border-radius: 10px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
 }
