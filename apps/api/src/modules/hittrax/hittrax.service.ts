@@ -30,6 +30,8 @@ const MAX_BATCH = 300;
 const MAX_SELECTIONS = 5000;
 /** A Save that died mid-way (server restart) can be retried after this. */
 const STALE_SAVING_MS = 5 * 60_000;
+/** Captures per page of the list. */
+export const LIST_PAGE = 40;
 
 export interface PitchInput {
   localId: number; p: number | null; block: number; at: number; kind: string;
@@ -37,7 +39,25 @@ export interface PitchInput {
   foul: boolean; marked: boolean; late: boolean; playerId: string | null; starred: boolean;
 }
 
-export interface SavedAthlete { playerId: string; name: string; uploadId: string; reportId: string; reportCreated: boolean; rows: number; metrics: number }
+/** One athlete's part of a Save. `noData`: a video-only save (weighted
+ *  balls, drills) -- no swing numbers were stored, so `uploadId` is null and
+ *  `rows` is the swings in the athlete's video. `addedAt`: the numbers were
+ *  added later from the Saved screen (`videoRows` = swings in the video
+ *  saved before that). */
+export interface SavedAthlete {
+  playerId: string; name: string; uploadId: string | null; reportId: string; reportCreated: boolean; rows: number; metrics: number;
+  noData?: boolean;
+  addedAt?: string;
+  videoRows?: number;
+}
+
+/* A capture's `result` JSON:
+     saved         SavedAthlete[] (what each athlete got)
+     rowsByPlayer  { playerId: CSV row numbers } -- the coach's final pick
+                   for every row at Save (absent on captures saved before
+                   2026-12-15: their review is re-matched instead)
+     adding        { playerId: ms } -- "Add the numbers" running
+     error         why the last Save stopped */
 
 @Injectable()
 export class HitTraxService {
@@ -53,11 +73,20 @@ export class HitTraxService {
 
   /* ── Captures ───────────────────────────────────────────────────────── */
 
-  async list() {
+  /** Newest first, LIST_PAGE at a time; `before` = the id of the last
+   *  capture already shown, for the next older page (ties on startedAt are
+   *  broken by id, so none is skipped or shown twice). */
+  async list(before?: string) {
+    let older = {};
+    if (before) {
+      const last = await this.prisma.hitTraxCapture.findUnique({ where: { id: before }, select: { id: true, startedAt: true } });
+      if (!last) throw new BadRequestException('That capture is gone — reload the list.');
+      older = { OR: [{ startedAt: { lt: last.startedAt } }, { startedAt: last.startedAt, id: { lt: last.id } }] };
+    }
     const caps = await this.prisma.hitTraxCapture.findMany({
-      where: { status: { not: 'DISCARDED' } },
-      orderBy: { startedAt: 'desc' },
-      take: 40,
+      where: { status: { not: 'DISCARDED' }, ...older },
+      orderBy: [{ startedAt: 'desc' }, { id: 'desc' }],
+      take: LIST_PAGE,
       select: {
         id: true, status: true, startedAt: true, endedAt: true, createdById: true, csvName: true, csvAt: true, savedAt: true,
         result: true, _count: { select: { pitches: true } },
@@ -259,10 +288,16 @@ export class HitTraxService {
     return this.buildReview(id, parsed);
   }
 
+  /** The matched rows. A saved capture shows the athlete each row was saved
+   *  to (`assignment: 'saved'`); one saved before that was kept is matched
+   *  again (`'matched'`), which can differ where the coach changed a row. */
   async review(id: string) {
     const cap = await this.find(id);
     if (!cap.csvText) throw new BadRequestException('Add the session CSV first.');
-    return this.buildReview(id, parseHitTraxCsv(cap.csvText, cap.tzOffsetMin));
+    const parsed = parseHitTraxCsv(cap.csvText, cap.tzOffsetMin);
+    if (cap.status !== 'SAVED') return this.buildReview(id, parsed);
+    const kept = rowsByPlayerOf(parseJson(cap.result));
+    return { ...(await this.buildReview(id, parsed, kept)), assignment: kept ? 'saved' as const : 'matched' as const };
   }
 
   private async match(id: string, parsed: ParsedHitTraxCsv): Promise<{ result: MatchResult; cap: { startedAt: Date; endedAt: Date | null } }> {
@@ -276,8 +311,9 @@ export class HitTraxService {
     return { result: matchCapture(parsed.rows, captured, this.selectionsOf(cap.selections), window), cap };
   }
 
-  private async buildReview(id: string, parsed: ParsedHitTraxCsv) {
+  private async buildReview(id: string, parsed: ParsedHitTraxCsv, kept?: Record<string, number[]> | null) {
     const { result } = await this.match(id, parsed);
+    if (kept) result.rows = assignRows(result.rows, kept);
     const ids = [...new Set(result.rows.map((r) => r.playerId).filter(Boolean) as string[])];
     const names = await this.athleteNames(ids);
     const athletes = ids.map((pid) => {
@@ -308,10 +344,20 @@ export class HitTraxService {
 
   /** Save the reviewed rows: each athlete's rows become one HitTrax upload on
    *  their most recent Hitting report (a new "HitTrax Session" report only
-   *  when they have none). `rows` is the coach's final pick per CSV row. */
-  async save(id: string, userId: string, dto: { rows?: unknown }) {
+   *  when they have none). `rows` is the coach's final pick per CSV row.
+   *
+   *  `withData: false` = videos only (weighted balls, drills): nothing is
+   *  added to any athlete's numbers. Each athlete with a swing in
+   *  `videoRows` (the swings in the videos) just gets the report their video
+   *  goes on -- the same one a data save would use; the rest get nothing
+   *  now. Every row's athlete is kept either way (`rowsByPlayer`), so the
+   *  Saved screen can show the session and add the numbers later. */
+  async save(id: string, userId: string, dto: { rows?: unknown; withData?: unknown; videoRows?: unknown }) {
     const picks = Array.isArray(dto?.rows) ? dto.rows : null;
     if (!picks) throw new BadRequestException('Nothing to save.');
+    if (dto.withData !== undefined && typeof dto.withData !== 'boolean') throw new BadRequestException('Bad save choice.');
+    const withData = dto.withData !== false;
+    if (dto.videoRows !== undefined && (!Array.isArray(dto.videoRows) || dto.videoRows.length > 5000)) throw new BadRequestException('Bad video swings.');
     const cap = await this.find(id);
     if (!cap.csvText) throw new BadRequestException('Add the session CSV first.');
     const stale = cap.status === 'SAVING' && Date.now() - cap.updatedAt.getTime() > STALE_SAVING_MS;
@@ -338,33 +384,48 @@ export class HitTraxService {
         byPlayer.get(pid)!.add(n);
       }
       if (!byPlayer.size) throw new BadRequestException('No rows are given to an athlete.');
+      /* Video-only: the swings in the videos (an older page sent only those
+         as `rows`, so then every picked row counts). */
+      let inVideo: Set<number> | null = null;
+      if (!withData) {
+        inVideo = new Set<number>();
+        if (Array.isArray(dto.videoRows)) {
+          for (const raw of dto.videoRows) {
+            const n = Number(raw);
+            if (!allowed.has(n)) throw new BadRequestException(`Row ${raw} isn't part of this capture.`);
+            inVideo.add(n);
+          }
+        } else {
+          for (const ns of byPlayer.values()) for (const n of ns) inVideo.add(n);
+        }
+        if (![...byPlayer.values()].some((ns) => [...ns].some((n) => inVideo!.has(n)))) {
+          throw new BadRequestException('Pick at least one swing for a video — saving without data saves only videos.');
+        }
+      }
       await this.checkPlayers([...byPlayer.keys()]);
       const names = await this.athleteNames([...byPlayer.keys()]);
       const tz = cap.timeZone || (await this.academy.get()).timeZone || 'UTC';
+      const rowsByPlayer = Object.fromEntries([...byPlayer].map(([pid, ns]) => [pid, [...ns].sort((a, b) => a - b)]));
+      const write = () => JSON.stringify({ saved: done, rowsByPlayer });
 
       for (const [playerId, ns] of byPlayer) {
         if (done.some((d) => d.playerId === playerId)) continue; // saved by an earlier, interrupted Save
         const rows = result.rows.filter((r) => ns.has(r.n));
-        const from = Math.min(...rows.map((r) => r.at));
-        const to = Math.max(...rows.map((r) => r.at));
-        const upload = await this.uploads.createUploadRecord({ uploadedById: userId, source: 'HITTRAX', fileUrl: `hittrax-capture:${id}` });
-        const processed = await this.csv.processCSV(athleteCsv(parsed, ns, cap.tzOffsetMin), upload.id, userId, {
-          source: 'HITTRAX', playerId, recordedAt: new Date(from),
-        });
-        const file = {
-          name: `HitTrax capture · ${sessionLabel(from, to, tz)}`,
-          uploadId: upload.id,
-          rows: rows.length,
-          metrics: processed.metricsCreated,
-          via: 'capture',
-        };
-        const placed = await this.placeOnReport(playerId, new Date(from), file, userId);
-        done.push({ playerId, name: names[playerId] || '', uploadId: upload.id, reportId: placed.reportId, reportCreated: placed.created, rows: rows.length, metrics: processed.metricsCreated });
-        await this.prisma.hitTraxCapture.update({ where: { id }, data: { result: JSON.stringify({ saved: done }) } });
+        if (inVideo) {
+          const vid = rows.filter((r) => inVideo!.has(r.n));
+          if (!vid.length) continue; // no video: nothing now (the numbers can be added later)
+          const placed = await this.placeOnReport(playerId, new Date(Math.min(...rows.map((r) => r.at))), null, userId);
+          done.push({ playerId, name: names[playerId] || '', uploadId: null, reportId: placed.reportId, reportCreated: placed.created, rows: vid.length, metrics: 0, noData: true });
+          await this.prisma.hitTraxCapture.update({ where: { id }, data: { result: write() } });
+          continue;
+        }
+        const got = await this.saveNumbers(id, parsed, cap.tzOffsetMin, tz, playerId, ns, userId, null);
+        done.push({ playerId, name: names[playerId] || '', ...got });
+        await this.prisma.hitTraxCapture.update({ where: { id }, data: { result: write() } });
       }
       await this.prisma.hitTraxCapture.update({
         where: { id },
-        data: { status: 'SAVED', savedAt: new Date(), result: JSON.stringify({ saved: done }) },
+        data: { status: 'SAVED', savedAt: new Date(), result: write() },
       });
       return { ok: true, saved: done };
     } catch (e) {
@@ -378,21 +439,160 @@ export class HitTraxService {
     }
   }
 
+  /** One athlete's swing numbers: their rows become one HitTrax upload (the
+   *  stats) placed on a Hitting report as its own session. */
+  private async saveNumbers(
+    id: string, parsed: ParsedHitTraxCsv, tzOffsetMin: number, tz: string, playerId: string, ns: Set<number>, userId: string,
+    preferReportId: string | null,
+  ): Promise<Omit<SavedAthlete, 'playerId' | 'name'>> {
+    const rows = parsed.rows.filter((r) => ns.has(r.n));
+    if (!rows.length) throw new BadRequestException('This athlete has no swings in this session.');
+    const from = Math.min(...rows.map((r) => r.at));
+    const to = Math.max(...rows.map((r) => r.at));
+    const upload = await this.uploads.createUploadRecord({ uploadedById: userId, source: 'HITTRAX', fileUrl: `hittrax-capture:${id}` });
+    try {
+      const processed = await this.csv.processCSV(athleteCsv(parsed, ns, tzOffsetMin), upload.id, userId, {
+        source: 'HITTRAX', playerId, recordedAt: new Date(from),
+      });
+      const file = {
+        name: `HitTrax capture · ${sessionLabel(from, to, tz)}`,
+        uploadId: upload.id,
+        rows: rows.length,
+        metrics: processed.metricsCreated,
+        via: 'capture',
+      };
+      const placed = await this.placeOnReport(playerId, new Date(from), file, userId, preferReportId);
+      return { uploadId: upload.id, reportId: placed.reportId, reportCreated: placed.created, rows: rows.length, metrics: processed.metricsCreated };
+    } catch (e) {
+      /* Stopped part way: take this attempt's numbers back off, so the
+         athlete isn't left with swings the capture doesn't know it saved --
+         which pressing Save / Add the numbers again would count twice. */
+      await this.dropUpload(upload.id, playerId);
+      throw e;
+    }
+  }
+
+  private async dropUpload(uploadId: string, playerId: string) {
+    try {
+      const gone = await this.prisma.metric.deleteMany({ where: { uploadId } });
+      await this.prisma.csvUpload.deleteMany({ where: { id: uploadId } });
+      if (gone.count) await this.reports.recomputeLeaderboards(playerId);
+    } catch (err) {
+      this.logger.error(`HitTrax: couldn't remove half-saved upload ${uploadId}: ${(err as Error).message}`);
+    }
+  }
+
+  /** "Add the numbers" on a saved capture: an athlete saved video-only (or
+   *  left out for having no video) gets their swing numbers after all. They
+   *  go on the report the athlete's video from this session is on, else the
+   *  most recent Hitting report, as their own session -- like a normal Save. */
+  async addNumbers(id: string, userId: string, dto: { playerId?: unknown }) {
+    const playerId = await this.checkPlayer(dto?.playerId);
+    /* Numbers from this capture already on their stats (an add the server
+       stopped in the middle of, before it could note it): never twice. */
+    const ups = await this.prisma.csvUpload.findMany({ where: { fileUrl: `hittrax-capture:${id}` }, select: { id: true } });
+    if (ups.length && await this.prisma.metric.findFirst({ where: { playerId, uploadId: { in: ups.map((u) => u.id) } }, select: { id: true } })) {
+      throw new ConflictException('Their swing numbers from this session are already on their stats.');
+    }
+    /* Check, then claim the athlete -- only if the capture hasn't changed
+       since it was read (else read it again): a double click or a second
+       coach can't add the same swings twice, while two different athletes
+       added at once both go through. */
+    let cap!: Awaited<ReturnType<HitTraxService['find']>>;
+    let ns!: number[];
+    let entry: SavedAthlete | undefined;
+    for (let attempt = 0; ; attempt++) {
+      cap = await this.find(id);
+      if (cap.status !== 'SAVED') throw new ConflictException('Save this capture first.');
+      if (!cap.csvText) throw new BadRequestException('This capture has no session CSV.');
+      const res = parseJson(cap.result);
+      const mine = rowsByPlayerOf(res)?.[playerId];
+      if (!mine?.length) throw new BadRequestException('This athlete has no swings in this session.');
+      ns = mine;
+      entry = ((Array.isArray(res.saved) ? res.saved : []) as SavedAthlete[]).find((s) => s.playerId === playerId);
+      if (entry?.uploadId) throw new ConflictException('Their swing numbers from this session are already saved.');
+      const adding = addingOf(res);
+      if (adding[playerId] && Date.now() - adding[playerId] < STALE_SAVING_MS) {
+        throw new ConflictException('Their swing numbers are being added right now.');
+      }
+      const claimed = await this.prisma.hitTraxCapture.updateMany({
+        where: { id, status: 'SAVED', result: cap.result },
+        data: { result: JSON.stringify({ ...res, adding: { ...adding, [playerId]: Date.now() } }) },
+      });
+      if (claimed.count) break;
+      if (attempt >= 7) throw new ConflictException('This session is busy — refresh and try again.');
+    }
+
+    let got: Omit<SavedAthlete, 'playerId' | 'name'>;
+    try {
+      const parsed = parseHitTraxCsv(cap.csvText, cap.tzOffsetMin);
+      const tz = cap.timeZone || (await this.academy.get()).timeZone || 'UTC';
+      got = await this.saveNumbers(id, parsed, cap.tzOffsetMin, tz, playerId, new Set(ns), userId, entry?.reportId ?? null);
+    } catch (e) {
+      await this.updateResult(id, (r) => { const a = addingOf(r); delete a[playerId]; return { ...r, adding: a }; });
+      if (e instanceof BadRequestException || e instanceof ConflictException || e instanceof NotFoundException) throw e;
+      this.logger.error(`HitTrax add numbers ${id}/${playerId} failed: ${(e as Error).message}`);
+      throw new BadRequestException('Adding the numbers didn’t finish. Refresh and try again.');
+    }
+    const name = entry?.name || (await this.athleteNames([playerId]))[playerId] || '';
+    await this.updateResult(id, (r) => {
+      const a = addingOf(r);
+      delete a[playerId];
+      const saved = (Array.isArray(r.saved) ? r.saved : []) as SavedAthlete[];
+      const next: SavedAthlete = {
+        playerId, name, ...got,
+        reportCreated: got.reportCreated || !!entry?.reportCreated,
+        addedAt: new Date().toISOString(),
+        ...(entry ? { videoRows: entry.rows } : {}),
+      };
+      const i = saved.findIndex((s) => s.playerId === playerId);
+      return { ...r, adding: a, saved: i >= 0 ? saved.map((s, k) => (k === i ? next : s)) : [...saved, next] };
+    });
+    return this.get(id);
+  }
+
+  /** Read-change-write the result JSON, retried if it changed meanwhile
+   *  (two athletes' numbers added at once). */
+  private async updateResult(id: string, change: (r: Record<string, any>) => Record<string, any>) {
+    for (let i = 0; i < 8; i++) {
+      const cap = await this.prisma.hitTraxCapture.findUnique({ where: { id }, select: { result: true } });
+      if (!cap) return;
+      const r = await this.prisma.hitTraxCapture.updateMany({
+        where: { id, result: cap.result },
+        data: { result: JSON.stringify(change(parseJson(cap.result))) },
+      });
+      if (r.count) return;
+    }
+    throw new ConflictException('This session is busy — refresh and try again.');
+  }
+
   /** Most recent Hitting report gets the file beside its other HitTrax files
-   *  (nothing replaced); an athlete with no Hitting report gets a new one. */
+   *  (nothing replaced); an athlete with no Hitting report gets a new one.
+   *  `file` null (a video-only save): the report is only looked up -- or made,
+   *  empty -- for the video to go on; its content is left as it is.
+   *  `preferReportId`: use that report instead, if it's still this
+   *  athlete's Hitting report (numbers added later go with the video). */
   private async placeOnReport(
-    playerId: string, when: Date, file: { name: string; uploadId: string; rows: number; metrics: number; via: string }, createdById: string,
+    playerId: string, when: Date, file: { name: string; uploadId: string; rows: number; metrics: number; via: string } | null, createdById: string,
+    preferReportId: string | null = null,
   ): Promise<{ reportId: string; created: boolean }> {
-    const latest = await this.prisma.report.findFirst({
+    const preferred = preferReportId
+      ? await this.prisma.report.findFirst({ where: { id: preferReportId, playerId, reportType: 'HITTING' }, select: { id: true, content: true } })
+      : null;
+    const latest = preferred ?? await this.prisma.report.findFirst({
       where: { playerId, reportType: 'HITTING' },
       orderBy: { createdAt: 'desc' },
       select: { id: true, content: true },
     });
-    if (latest) {
-      const c = parseJson(latest.content);
-      const csvUploads = { ...(c.csvUploads && typeof c.csvUploads === 'object' ? c.csvUploads : {}) };
-      csvUploads.hittrax = addFileToHitTraxSlot(csvUploads.hittrax, file);
-      await this.reports.mergeContent(latest.id, { set: { csvUploads } });
+    if (latest && !file) return { reportId: latest.id, created: false };
+    if (latest && file) {
+      /* The report's files are read under its lock: a file another save
+         adds to it at the same moment isn't lost. */
+      await this.reports.transformContent(latest.id, async (c) => {
+        const csvUploads = { ...(c.csvUploads && typeof c.csvUploads === 'object' ? c.csvUploads : {}) };
+        csvUploads.hittrax = addFileToHitTraxSlot(csvUploads.hittrax, file);
+        return { ...c, csvUploads };
+      });
       return { reportId: latest.id, created: false };
     }
     const created = await this.prisma.report.create({
@@ -401,7 +601,7 @@ export class HitTraxService {
         createdById,
         reportType: 'HITTING',
         title: CAPTURE_REPORT_TITLE,
-        content: JSON.stringify({ csvUploads: { hittrax: addFileToHitTraxSlot(null, file) } }),
+        content: JSON.stringify(file ? { csvUploads: { hittrax: addFileToHitTraxSlot(null, file) } } : {}),
         createdAt: when,
       },
       select: { id: true },
@@ -513,6 +713,32 @@ export function sessionLabel(from: number, to: number, tz: string): string {
   const am = (s: string) => s.slice(-2);
   const t1 = am(a) === am(b) ? a.slice(0, -3) : a;
   return `${day} · ${t1}–${b}`;
+}
+
+/** The kept "which athlete each row was saved to" of a capture's result,
+ *  or null (saved before it was kept, or not readable). */
+export function rowsByPlayerOf(result: Record<string, any>): Record<string, number[]> | null {
+  const raw = result?.rowsByPlayer;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, number[]> = {};
+  for (const [pid, ns] of Object.entries(raw)) {
+    if (!pid || !Array.isArray(ns)) continue;
+    const ok = ns.filter((n) => Number.isInteger(n));
+    if (ok.length) out[pid] = ok;
+  }
+  return out;
+}
+
+/** Rows with the kept athletes put back (a row nobody was saved to = null). */
+export function assignRows<T extends { n: number; playerId: string | null }>(rows: T[], kept: Record<string, number[]>): T[] {
+  const who = new Map<number, string>();
+  for (const [pid, ns] of Object.entries(kept)) for (const n of ns) who.set(n, pid);
+  return rows.map((r) => ({ ...r, playerId: who.get(r.n) ?? null }));
+}
+
+function addingOf(result: Record<string, any>): Record<string, number> {
+  const a = result?.adding;
+  return a && typeof a === 'object' && !Array.isArray(a) ? { ...a } : {};
 }
 
 function parseJson(v: string | null | undefined): Record<string, any> {

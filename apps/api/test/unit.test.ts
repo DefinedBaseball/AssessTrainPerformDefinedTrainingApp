@@ -31,7 +31,7 @@ import { verifyWebhookSignature, senderVerdict, bareAddress, displayName, report
 import { readTrackmanHeader, parseTrackmanDate, normName } from '../src/modules/uploads/parsers/trackman-pdf-header';
 import { parseDeviceDate, zoneOffsetMin } from '../src/modules/uploads/parsers/wall-clock';
 import { hitTraxDateToMs, isoWithOffset, parseHitTraxCsv, matchCapture, athleteCsv, selectionAt } from '../src/modules/hittrax/hittrax-match';
-import { addFileToHitTraxSlot, sessionLabel, cleanPitch } from '../src/modules/hittrax/hittrax.service';
+import { addFileToHitTraxSlot, sessionLabel, cleanPitch, rowsByPlayerOf, assignRows } from '../src/modules/hittrax/hittrax.service';
 import { createHmac } from 'crypto';
 import { schoolKey } from '../src/modules/high-schools/high-schools.service';
 import { MN_HIGH_SCHOOLS } from '../src/modules/high-schools/mn-high-schools.data';
@@ -1069,6 +1069,16 @@ async function hittraxTests() {
     let threw = false;
     try { cleanPitch({ localId: 1, at: 5000, kind: 'contact' }, 0, 2000); } catch { threw = true; }
     assert(threw, 'time outside capture rejected');
+  });
+  await test('HitTrax saved session: kept row athletes read back + put on the rows', () => {
+    assertEqual(rowsByPlayerOf({ saved: [] }), null, 'saved before rows were kept');
+    assertEqual(rowsByPlayerOf({ rowsByPlayer: [1, 2] }), null, 'not an object');
+    const kept = rowsByPlayerOf({ rowsByPlayer: { a: [1, 3, 'x', 2.5], b: [2], c: 'junk', d: [] } })!;
+    assertEqual(JSON.stringify(kept), JSON.stringify({ a: [1, 3], b: [2] }), 'only whole row numbers, empty athletes dropped');
+    const rows = [1, 2, 3, 4].map((n) => ({ n, playerId: n === 4 ? 'a' : 'z' as string | null }));
+    const out = assignRows(rows, kept);
+    assertEqual(out.map((r) => r.playerId ?? '-').join(','), 'a,b,a,-', 'kept athlete per row; a row saved to nobody is nobody');
+    assertEqual(rows[0].playerId, 'z', 'input rows not changed');
   });
 }
 

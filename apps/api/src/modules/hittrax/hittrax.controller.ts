@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, ForbiddenException, Get, Param, Post, Req, UploadedFile, UseGuards, UseInterceptors,
+  BadRequestException, Body, Controller, ForbiddenException, Get, Param, Post, Query, Req, UploadedFile, UseGuards, UseInterceptors,
   CanActivate, ExecutionContext, Injectable,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
@@ -30,9 +30,9 @@ export class HitTraxController {
   constructor(private hittrax: HitTraxService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Recent HitTrax captures' })
-  list() {
-    return this.hittrax.list();
+  @ApiOperation({ summary: 'HitTrax captures, newest first (?before=<last capture id> for older ones)' })
+  list(@Query('before') before?: string) {
+    return this.hittrax.list(typeof before === 'string' && before ? before : undefined);
   }
 
   @Post()
@@ -99,8 +99,17 @@ export class HitTraxController {
   }
 
   @Post(':id/save')
-  @ApiOperation({ summary: "Save each athlete's rows onto their most recent Hitting report" })
-  save(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() dto: { rows?: { n: number; playerId: string | null }[] }) {
+  @ApiOperation({ summary: "Save each athlete's rows onto their most recent Hitting report (withData: false = videos only, no numbers)" })
+  save(
+    @Req() req: AuthenticatedRequest, @Param('id') id: string,
+    @Body() dto: { rows?: { n: number; playerId: string | null }[]; withData?: boolean; videoRows?: number[] },
+  ) {
     return this.hittrax.save(id, req.user!.sub, dto);
+  }
+
+  @Post(':id/add-numbers')
+  @ApiOperation({ summary: "Saved capture: add a video-only athlete's swing numbers to their stats after all" })
+  addNumbers(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() dto: { playerId?: string }) {
+    return this.hittrax.addNumbers(id, req.user!.sub, dto);
   }
 }

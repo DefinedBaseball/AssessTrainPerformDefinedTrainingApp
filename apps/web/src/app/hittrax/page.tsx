@@ -9,7 +9,7 @@
    match, and Save puts each athlete's rows on their most recent Hitting
    report as their own session. Nothing reaches an athlete before Save.
 
-   /hittrax          recent captures + Start
+   /hittrax          captures, newest first (Show older for more) + Start
    /hittrax?id=…     one capture: live reading, CSV + review, or saved
    (the id is read off window.location, so no Suspense boundary needed)
    ───────────────────────────────────────────────────────────────────── */
@@ -35,6 +35,9 @@ function readId(): string | null {
 }
 
 const STATUS_LABEL: Record<string, string> = { LIVE: 'Reading', WAITING_CSV: 'Needs CSV', SAVING: 'Saving', SAVED: 'Saved' };
+
+/** Saved, but nobody's swing numbers went on their stats (yet). */
+const videoOnly = (c: HitTraxCaptureSummary) => c.status === 'SAVED' && !!c.saved?.length && !c.saved.some((s) => s.uploadId);
 
 export default function HitTraxPage() {
   const { user, isCoach, isViewer, isLoading } = useAuth();
@@ -125,6 +128,9 @@ function CaptureScreen({ id, onClose }: { id: string; onClose: () => void }) {
 function CaptureList({ onOpen }: { onOpen: (id: string) => void }) {
   const [caps, setCaps] = useState<HitTraxCaptureSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /* More (older) captures to load: the last page came back full. */
+  const [more, setMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [starting, setStarting] = useState(false);
   const [chrome, setChrome] = useState(true);
 
@@ -136,10 +142,32 @@ function CaptureList({ onOpen }: { onOpen: (id: string) => void }) {
 
   const load = useCallback(async () => {
     setError(null);
-    try { setCaps(await api.listHitTraxCaptures()); }
-    catch (e) { setError((e as Error).message || 'Couldn’t load captures.'); }
+    try {
+      const page = await api.listHitTraxCaptures();
+      setCaps(page);
+      setMore(page.length >= api.HITTRAX_LIST_PAGE);
+    } catch (e) { setError((e as Error).message || 'Couldn’t load captures.'); }
   }, []);
   useEffect(() => { void load(); }, [load]);
+
+  const loadOlder = async () => {
+    const last = caps?.[caps.length - 1];
+    if (!last) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const page = await api.listHitTraxCaptures(last.id);
+      setCaps((c) => {
+        const have = new Set((c ?? []).map((x) => x.id));
+        return [...(c ?? []), ...page.filter((x) => !have.has(x.id))];
+      });
+      setMore(page.length >= api.HITTRAX_LIST_PAGE);
+    } catch (e) {
+      setError((e as Error).message || 'Couldn’t load older captures.');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   const start = async () => {
     setStarting(true);
@@ -204,11 +232,19 @@ function CaptureList({ onOpen }: { onOpen: (id: string) => void }) {
                   className={`${styles.badge} ${
                     c.status === 'LIVE' ? styles.badgeLive : c.status === 'SAVED' ? styles.badgeSaved : styles.badgeWait
                   }`}
+                  title={videoOnly(c) ? 'Saved without data: no swing numbers on anyone’s stats' : undefined}
                 >
-                  {STATUS_LABEL[c.status] || c.status}
+                  {videoOnly(c) ? 'Saved · video only' : STATUS_LABEL[c.status] || c.status}
                 </span>
               </button>
             ))}
+          </div>
+        )}
+        {more && (
+          <div style={{ textAlign: 'center', padding: '12px 0 4px' }}>
+            <button type="button" className="btn btn-outline btn-sm" onClick={loadOlder} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : 'Show older sessions'}
+            </button>
           </div>
         )}
       </div>

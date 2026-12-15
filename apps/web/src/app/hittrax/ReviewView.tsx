@@ -2,7 +2,9 @@
 
 /* After Finish: add the HitTrax session CSV, check which athlete each row
    goes to, and Save — each athlete's rows go onto their most recent Hitting
-   report as their own session. Also shows a saved capture's result. */
+   report as their own session. Also shows a saved capture: who got what,
+   every CSV row with the athlete it was saved to, and "Add the numbers" for
+   an athlete saved video-only (or left out for having no video). */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -47,6 +49,10 @@ export function ReviewView({
   const [confirm, setConfirm] = useState<'save' | 'discard' | null>(null);
   const [working, setWorking] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  /* Saved screen: rows shown (all / one athlete / nobody), and "Add the numbers". */
+  const [show, setShow] = useState('all');
+  const [confirmAdd, setConfirmAdd] = useState<string | null>(null);
+  const [adding, setAdding] = useState<string | null>(null);
 
   const saved = capture.status === 'SAVED';
   const priorSaved = capture.result?.saved ?? [];
@@ -54,7 +60,8 @@ export function ReviewView({
   /* HitTrax's own swing clips (read-only from its folder) + each athlete's swing video. */
   const videos = useSwingVideos(review?.rows ?? null, capture.tzOffsetMin, !saved);
   const [playing, setPlaying] = useState<number | null>(null);
-  const [picking, setPicking] = useState(false);
+  /* The Select Save picker: open with data, open video-only ("without Data"), or closed. */
+  const [picking, setPicking] = useState<'data' | 'videoOnly' | null>(null);
   const [reelNote, setReelNote] = useState<string | null>(null);
   const { enqueue, jobs: uploadJobs, retry: retryUpload } = useUploadQueue();
   /* Reels sent from this page (player → title) and the ones that landed. The
@@ -82,9 +89,9 @@ export function ReviewView({
     setSelected(new Set());
   }, []);
 
-  // A CSV added earlier: show its review straight away.
+  // A CSV added earlier (or a saved capture): show its rows straight away.
   useEffect(() => {
-    if (saved || !capture.csvName) return;
+    if (!capture.csvName) return;
     setLoadingReview(true);
     api.getHitTraxReview(id)
       .then(applyReview)
@@ -216,9 +223,20 @@ export function ReviewView({
   };
 
   /* Save the rows, then build + upload each athlete's video from `plan`
-     (Quick Save = top 5, Select Save = the coach's picks, empty = no videos). */
-  const save = async (plan: Map<string, HitTraxReviewRow[]>, picked = false) => {
+     (Quick Save = top 5, Select Save = the coach's picks, empty = no videos).
+     `withData` false ("without Data", e.g. weighted balls): only the videos
+     are saved -- the server is told which swings are in them, and an
+     athlete with no video gets nothing. Every row's athlete is sent either
+     way: the server keeps it so the session can be looked at (and the
+     numbers added) later. */
+  const save = async (plan: Map<string, HitTraxReviewRow[]>, picked = false, withData = true) => {
     if (!review) return;
+    const inVideo = new Map<number, string>();
+    for (const [pid, list] of plan) for (const r of list) inVideo.set(r.n, pid);
+    if (!withData && !inVideo.size) {
+      setError('Pick at least one swing for a video — saving without data saves only videos.');
+      return;
+    }
     setWorking(true);
     setError(null);
     /* Athletes saved before this Save, plus any whose video this Save has
@@ -230,7 +248,8 @@ export function ReviewView({
       if (fresh.length) await queueReels(fresh, plan, picked);
     };
     try {
-      const res = await api.saveHitTraxCapture(id, review.rows.map((r) => ({ n: r.n, playerId: picks[r.n] ?? null })));
+      const rows = review.rows.map((r) => ({ n: r.n, playerId: picks[r.n] ?? null }));
+      const res = await api.saveHitTraxCapture(id, rows, { withData, videoRows: [...inVideo.keys()] });
       await queue(res.saved);
       onChange(await api.getHitTraxCapture(id));
     } catch (e) {
@@ -245,7 +264,22 @@ export function ReviewView({
     } finally {
       setWorking(false);
       setConfirm(null);
-      setPicking(false);
+      setPicking(null);
+    }
+  };
+
+  /* Saved screen: put an athlete's swing numbers on their stats after all. */
+  const addNumbers = async (pid: string) => {
+    setAdding(pid);
+    setError(null);
+    try {
+      onChange(await api.addHitTraxNumbers(id, pid));
+    } catch (e) {
+      setError((e as Error).message || 'Couldn’t add the numbers.');
+      api.getHitTraxCapture(id).then(onChange).catch(() => undefined);
+    } finally {
+      setAdding(null);
+      setConfirmAdd(null);
     }
   };
 
@@ -269,39 +303,83 @@ export function ReviewView({
   /* ── Saved ── */
   const reelJobs = uploadJobs.filter((j) => j.title.startsWith('HitTrax ') && priorSaved.some((s) => s.reportId === j.reportId));
   if (saved) {
+    const exact = review?.assignment === 'saved';
+    const entryOf = (pid: string) => priorSaved.find((s) => s.playerId === pid);
+    const rowsOf = (pid: string) => totals.find(([p]) => p === pid)?.[1];
+    /* Everyone with rows in the session (+ anyone saved without, which
+       shouldn't happen). An older capture, matched again: just who was saved. */
+    const people = exact
+      ? [...totals.map(([pid]) => pid), ...priorSaved.map((s) => s.playerId).filter((pid) => !rowsOf(pid))]
+      : priorSaved.map((s) => s.playerId);
+    const withNumbers = people.filter((pid) => entryOf(pid)?.uploadId);
+    const without = people.filter((pid) => !entryOf(pid)?.uploadId);
+    /* An older capture, matched again: say so when it doesn't add up to what was saved. */
+    const differs = !!review && !exact && (
+      priorSaved.some((s) => !s.noData && (rowsOf(s.playerId)?.rows ?? 0) !== s.rows)
+      || totals.some(([pid]) => !entryOf(pid))
+    );
+    const shown = !review ? [] : review.rows.filter((r) => {
+      const pid = picks[r.n] ?? null;
+      return show === 'all' || (show === '__nobody' ? !pid : pid === show);
+    });
+    const nm = (pid: string) => names[pid] || entryOf(pid)?.name || 'Athlete';
+    const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
     return (
       <div className={theme.stack}>
         <div className={`${theme.bubble} ${styles.pad}`}>
           <h2 className={styles.sectionTitle}>Saved {capture.savedAt ? fmtWhen(capture.savedAt) : ''}</h2>
           <p className={`${styles.small} ${styles.muted}`} style={{ marginTop: 0 }}>
-            Captured {fmtWhen(capture.startedAt)}. Each athlete&apos;s swings are on their most recent Hitting report as their own
-            session — pick it under <strong>Session</strong> in the report&apos;s date menu.
+            Captured {fmtWhen(capture.startedAt)}.{' '}
+            {withNumbers.length > 0 && <>Swing numbers are on each athlete&apos;s Hitting report as their own session — pick it under <strong>Session</strong> in the report&apos;s date menu. </>}
+            {without.length > 0 && (withNumbers.length > 0
+              ? <>Athletes marked <strong>video only</strong> or <strong>not saved</strong> have no numbers from this session on their stats — press <strong>Add the numbers</strong> if they should.</>
+              : <>Saved without data: no swing numbers were added to anyone&apos;s stats{priorSaved.length > 0 ? ' — each athlete’s video is on their most recent Hitting report' : ''}. Press <strong>Add the numbers</strong> if an athlete&apos;s should count.</>)}
           </p>
           <div className={styles.savedList}>
-            {priorSaved.map((s) => {
-              const job = reelJobs.find((j) => j.playerId === s.playerId && j.reportId === s.reportId);
-              const sent = reelsSent[s.playerId];
+            {people.map((pid) => {
+              const s = entryOf(pid);
+              const t = rowsOf(pid);
+              const job = s ? reelJobs.find((j) => j.playerId === pid && j.reportId === s.reportId) : undefined;
+              const sent = reelsSent[pid];
+              const canAdd = exact && !s?.uploadId && !!t?.rows;
               return (
-                <div key={s.playerId}>
-                  <Link href={`/athletes/${s.playerId}?tab=hitting`}>{s.name || names[s.playerId] || 'Athlete'}</Link>
-                  <span className={styles.muted}>
-                    {' '}· {s.rows} swing{s.rows === 1 ? '' : 's'}{s.reportCreated ? ' · new “HitTrax Session” report (they had no Hitting report)' : ''}
-                  </span>
-                  {!job && sent && reelsDone.has(`${s.playerId}|${sent.reportId}`) && (
-                    <span className={styles.reelState}> · {sent.title.replace(/ — .*$/, '')} video uploaded</span>
-                  )}
-                  {job && (
-                    <span className={`${styles.reelState} ${job.status === 'error' ? styles.reelFailed : ''}`}>
-                      {' '}· {job.title.replace(/ — .*$/, '')} video{' '}
-                      {job.status === 'done' ? 'uploaded'
-                        : job.status === 'error' ? 'upload failed'
-                        : job.status === 'attaching' ? 'finishing…'
-                        : job.status === 'uploading' ? `uploading ${job.progress}%`
-                        : 'waiting to upload'}
-                      {job.status === 'error' && (
-                        <>{' '}<button type="button" className={styles.linkBtn} onClick={() => retryUpload(job.id)}>Retry</button></>
-                      )}
+                <div key={pid} className={styles.savedLine}>
+                  <span>
+                    <Link href={`/athletes/${pid}?tab=hitting`}>{nm(pid)}</Link>
+                    <span className={styles.muted}>
+                      {' '}· {s?.uploadId
+                        ? <>{plural(s.rows, 'swing')} on their stats{s.addedAt ? ` (added ${fmtWhen(s.addedAt)})` : ''}{s.videoRows ? ` · video of ${plural(s.videoRows, 'swing')}` : ''}</>
+                        : s?.noData
+                          ? <><strong className={styles.noDataTag}>video only</strong> — {plural(s.rows, 'swing')} in the video{t ? `, ${plural(t.rows, 'swing')} in the session` : ''}, no numbers on their stats</>
+                          : <><strong className={styles.noDataTag}>not saved</strong> — {t ? plural(t.rows, 'swing') : 'no swings'}, no video and no numbers</>}
+                      {s?.reportCreated ? ' · new “HitTrax Session” report (they had no Hitting report)' : ''}
                     </span>
+                    {!job && sent && reelsDone.has(`${pid}|${sent.reportId}`) && (
+                      <span className={styles.reelState}> · {sent.title.replace(/ — .*$/, '')} video uploaded</span>
+                    )}
+                    {job && (
+                      <span className={`${styles.reelState} ${job.status === 'error' ? styles.reelFailed : ''}`}>
+                        {' '}· {job.title.replace(/ — .*$/, '')} video{' '}
+                        {job.status === 'done' ? 'uploaded'
+                          : job.status === 'error' ? 'upload failed'
+                          : job.status === 'attaching' ? 'finishing…'
+                          : job.status === 'uploading' ? `uploading ${job.progress}%`
+                          : 'waiting to upload'}
+                        {job.status === 'error' && (
+                          <>{' '}<button type="button" className={styles.linkBtn} onClick={() => retryUpload(job.id)}>Retry</button></>
+                        )}
+                      </span>
+                    )}
+                  </span>
+                  {canAdd && (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      disabled={!!adding}
+                      onClick={() => setConfirmAdd(pid)}
+                    >
+                      {adding === pid ? 'Adding…' : `Add the numbers (${t!.rows})`}
+                    </button>
                   )}
                 </div>
               );
@@ -311,10 +389,105 @@ export function ReviewView({
             <div className={styles.problem}>Keep this tab open until the videos finish uploading.</div>
           )}
           {reelNote && <div className={styles.problem}>{reelNote}</div>}
+          {error && <div className={styles.errorBox}>{error}</div>}
           <div className={styles.row} style={{ marginTop: 16 }}>
             <button type="button" className="btn btn-outline" onClick={onClose}>All captures</button>
           </div>
         </div>
+
+        {/* The session's CSV rows, read-only, with the athlete each was saved to. */}
+        {loadingReview && !review && (
+          <p className={theme.inner} style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 36, margin: 0 }}>Loading the session…</p>
+        )}
+        {review && (
+          <div className={`${theme.bubble} ${styles.pad}`}>
+            <div className={styles.row} style={{ marginBottom: 10 }}>
+              <h2 className={styles.sectionTitle} style={{ margin: 0 }}>Session data</h2>
+              <span className={styles.spacer} />
+              <select
+                className={`${theme.field} ${styles.athleteSelect}`}
+                value={show}
+                onChange={(e) => setShow(e.target.value)}
+                aria-label="Show rows for"
+              >
+                <option value="all">All athletes ({review.rows.length})</option>
+                {people.filter((pid) => rowsOf(pid)).map((pid) => <option key={pid} value={pid}>{nm(pid)} ({rowsOf(pid)!.rows})</option>)}
+                {unassigned > 0 && <option value="__nobody">No athlete ({unassigned})</option>}
+              </select>
+            </div>
+            <p className={`${styles.small} ${styles.muted}`} style={{ marginTop: 0 }}>
+              {capture.csvName || 'Session CSV'} · {plural(review.rows.length, 'row')}
+              {review.rows.length > 0 && ` (${fmtTime(Math.min(...review.rows.map((r) => r.at)))} – ${fmtTime(Math.max(...review.rows.map((r) => r.at)))})`}.
+            </p>
+            {differs && (
+              <div className={styles.problem} style={{ marginTop: 0, marginBottom: 12 }}>
+                This session was saved before the app kept each row&apos;s athlete, so the Athlete column is matched again from the capture —
+                a few rows may show a different athlete than they were saved to.
+              </div>
+            )}
+            <div className={styles.tableWrap}>
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Time</th>
+                    <th>P</th>
+                    <th className={styles.num}>EV</th>
+                    <th className={styles.num}>LA</th>
+                    <th className={styles.num}>Dist</th>
+                    <th>Result</th>
+                    <th>Athlete</th>
+                    <th>Numbers</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((r) => {
+                    const pid = picks[r.n] ?? null;
+                    const on = !!pid && !!entryOf(pid)?.uploadId;
+                    return (
+                      <tr key={r.n}>
+                        <td>
+                          {r.n}
+                          {r.starred && <span className={styles.starMark} title="Starred in the live list"><StarIcon on /></span>}
+                        </td>
+                        <td>{fmtTime(r.at)}</td>
+                        <td>{r.tee ? 'Tee' : r.p ?? '—'}</td>
+                        <td className={styles.num}>{r.velo > 0 ? fmt1(r.velo) : '—'}</td>
+                        <td className={styles.num}>{r.velo > 0 ? fmt0(r.la) : '—'}</td>
+                        <td className={styles.num}>{r.velo > 0 ? fmt0(r.dist) : '—'}</td>
+                        <td>{r.res || (r.velo > 0 ? '' : 'No contact')}</td>
+                        <td>{pid ? nm(pid) : <span className={styles.muted}>Nobody</span>}</td>
+                        <td className={on ? '' : styles.muted}>{on ? 'On stats' : pid ? 'Not added' : '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {confirmAdd && (() => {
+          const s = entryOf(confirmAdd);
+          const k = rowsOf(confirmAdd)?.rows ?? 0;
+          return (
+            <ConfirmDialog
+              title={`Add ${nm(confirmAdd)}’s swing numbers?`}
+              text={(
+                <>
+                  Their {plural(k, 'swing')} from this session go onto their stats —{' '}
+                  {s ? 'on the Hitting report their video from this session is on' : 'on their most recent Hitting report'}, as their own session.
+                  <br /><br />
+                  To take them off again later, delete them in <strong>Data → Player Data</strong>.
+                </>
+              )}
+              confirm="Add the numbers"
+              busy={!!adding}
+              onConfirm={() => void addNumbers(confirmAdd)}
+              onCancel={() => setConfirmAdd(null)}
+            />
+          );
+        })()}
       </div>
     );
   }
@@ -570,23 +743,28 @@ export function ReviewView({
 
       {confirm === 'save' && review && (() => {
         const title = `Save to ${totals.length} athlete${totals.length === 1 ? '' : 's'}?`;
-        const text = (
-          <>
-            {totals.map(([pid, t]) => `${names[pid] || 'Athlete'} (${t.rows})`).join(', ')}.
-            <br />
-            Each athlete&apos;s rows go onto their most recent Hitting report as their own session.
-            {unassigned > 0 && ` ${unassigned} row${unassigned === 1 ? '' : 's'} with no athlete won’t be saved.`}
-          </>
-        );
+        const who = <>{totals.map(([pid, t]) => `${names[pid] || 'Athlete'} (${t.rows})`).join(', ')}.<br /></>;
+        const skipped = unassigned > 0 ? ` ${unassigned} row${unassigned === 1 ? '' : 's'} with no athlete won’t be saved.` : '';
+        /* No videos to save (folder not chosen / not allowed / none matched):
+           this box can only save the swing numbers, so say so -- a coach
+           saving weighted-ball swings must not add them by accident. */
+        const noVideosWhy =
+          videos.state === 'scanning' ? 'Still looking for the swing videos — wait a moment and the video choices appear (including saving videos only, without data).'
+          : videos.state === 'allow' ? <>Swing videos are off until you press <strong>Allow</strong> under Swing videos. Allow them first to save videos only (without data).</>
+          : videos.state === 'none' ? <>No video folder is chosen. To save videos only (without data), press <strong>Cancel</strong> and choose the video folder under Swing videos first.</>
+          : videos.state === 'ready' ? 'No swing videos were found for these swings, so only the swing numbers can be saved.'
+          : 'Swing videos aren’t available here, so only the swing numbers can be saved.';
         return hasVideo ? (
           <SaveChoiceDialog
             title={title}
-            text={text}
+            text={<>{who}With data, each athlete&apos;s rows go onto their most recent Hitting report as their own session. Without data, only their video goes there.{skipped}</>}
             quickCount={quickPlan.size}
             starredCount={starredAdded(quickPlan, quickTop)}
             busy={working}
             onQuick={() => void save(quickPlan)}
-            onSelect={() => { setConfirm(null); setPicking(true); }}
+            onSelect={() => { setConfirm(null); setPicking('data'); }}
+            onQuickNoData={() => void save(quickPlan, false, false)}
+            onSelectNoData={() => { setConfirm(null); setPicking('videoOnly'); }}
             onNone={() => void save(new Map())}
             onCancel={() => setConfirm(null)}
           />
@@ -595,12 +773,12 @@ export function ReviewView({
             title={title}
             text={(
               <>
-                {text}
-                {videos.state === 'scanning' && <><br /><br />Still looking for the swing videos — wait a moment to choose Quick Save or Select Save.</>}
-                {videos.state === 'allow' && <><br /><br />Swing videos are off until you press <strong>Allow</strong> under Swing videos.</>}
+                {who}
+                This saves the <strong>swing numbers</strong> — each athlete&apos;s rows go onto their most recent Hitting report as their own session.{skipped}
+                <br /><br />{noVideosWhy}
               </>
             )}
-            confirm="Save"
+            confirm="Save swing numbers"
             busy={working}
             onConfirm={() => void save(new Map())}
             onCancel={() => setConfirm(null)}
@@ -616,8 +794,9 @@ export function ReviewView({
           nameFor={(pid) => names[pid] || 'Athlete'}
           startedAt={capture.startedAt}
           busy={working}
-          onBack={() => { setPicking(false); setConfirm('save'); }}
-          onSave={(plan) => void save(plan, true)}
+          withData={picking === 'data'}
+          onBack={() => { setPicking(null); setConfirm('save'); }}
+          onSave={(plan) => void save(plan, true, picking === 'data')}
         />
       )}
       {confirm === 'discard' && (

@@ -3783,7 +3783,13 @@ export interface HitTraxPitch {
 }
 
 export interface HitTraxSavedAthlete {
-  playerId: string; name: string; uploadId: string; reportId: string; reportCreated: boolean; rows: number; metrics: number;
+  playerId: string; name: string; uploadId: string | null; reportId: string; reportCreated: boolean; rows: number; metrics: number;
+  /** Saved "without Data": only the video went on the report, no swing numbers. */
+  noData?: boolean;
+  /** The numbers were added later from the Saved screen ... */
+  addedAt?: string;
+  /** ... after a video-only save of this many swings. */
+  videoRows?: number;
 }
 
 export interface HitTraxCapture {
@@ -3838,10 +3844,17 @@ export interface HitTraxReview {
   offsetMs: number | null;
   csvFrom: number;
   csvTo: number;
+  /** Saved capture only: 'saved' = each row shows the athlete it was saved
+      to; 'matched' = saved before that was kept, so matched again. */
+  assignment?: 'saved' | 'matched';
 }
 
-export function listHitTraxCaptures() {
-  return request<HitTraxCaptureSummary[]>('/hittrax/captures');
+/** Captures per page of the list (the API's LIST_PAGE). */
+export const HITTRAX_LIST_PAGE = 40;
+
+/** Newest first; `before` (the id of the last capture shown) = the next older page. */
+export function listHitTraxCaptures(before?: string) {
+  return request<HitTraxCaptureSummary[]>(`/hittrax/captures${before ? `?before=${encodeURIComponent(before)}` : ''}`);
 }
 
 export function startHitTraxCapture(body: { tzOffsetMin: number; timeZone: string | null; playerId?: string | null; clientNow: number }) {
@@ -3893,8 +3906,22 @@ export function getHitTraxReview(id: string) {
   return request<HitTraxReview>(`/hittrax/captures/${id}/review`);
 }
 
-export function saveHitTraxCapture(id: string, rows: { n: number; playerId: string | null }[]) {
-  return request<{ ok: true; saved: HitTraxSavedAthlete[] }>(`/hittrax/captures/${id}/save`, { method: 'POST', body: JSON.stringify({ rows }) });
+/** `rows` = every row's athlete (kept, so the saved session can be viewed
+    later). `withData: false` = videos only: the swings' numbers are not
+    added to anyone's stats; `videoRows` = the swings in the videos. */
+export function saveHitTraxCapture(
+  id: string, rows: { n: number; playerId: string | null }[], opts: { withData?: boolean; videoRows?: number[] } = {},
+) {
+  const withData = opts.withData !== false;
+  return request<{ ok: true; saved: HitTraxSavedAthlete[] }>(`/hittrax/captures/${id}/save`, {
+    method: 'POST',
+    body: JSON.stringify({ rows, withData, ...(withData ? {} : { videoRows: opts.videoRows ?? [] }) }),
+  });
+}
+
+/** Saved capture: put a video-only athlete's swing numbers on their stats after all. */
+export function addHitTraxNumbers(id: string, playerId: string) {
+  return request<HitTraxCapture>(`/hittrax/captures/${id}/add-numbers`, { method: 'POST', body: JSON.stringify({ playerId }) });
 }
 
 /* ── Data -> Player Data ─────────────────────────────────────────────── */
