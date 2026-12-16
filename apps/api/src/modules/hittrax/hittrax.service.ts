@@ -350,14 +350,25 @@ export class HitTraxService {
    *  added to any athlete's numbers. Each athlete with a swing in
    *  `videoRows` (the swings in the videos) just gets the report their video
    *  goes on -- the same one a data save would use; the rest get nothing
-   *  now. Every row's athlete is kept either way (`rowsByPlayer`), so the
-   *  Saved screen can show the session and add the numbers later. */
-  async save(id: string, userId: string, dto: { rows?: unknown; withData?: unknown; videoRows?: unknown }) {
+   *  now. With data, `dataPlayers` (the athletes ticked for data; not sent =
+   *  everyone) limits whose numbers are added: an unticked athlete is saved
+   *  the same video-only way. Every row's athlete is kept either way
+   *  (`rowsByPlayer`), so the Saved screen can show the session and add the
+   *  numbers later. */
+  async save(id: string, userId: string, dto: { rows?: unknown; withData?: unknown; videoRows?: unknown; dataPlayers?: unknown }) {
     const picks = Array.isArray(dto?.rows) ? dto.rows : null;
     if (!picks) throw new BadRequestException('Nothing to save.');
     if (dto.withData !== undefined && typeof dto.withData !== 'boolean') throw new BadRequestException('Bad save choice.');
     const withData = dto.withData !== false;
     if (dto.videoRows !== undefined && (!Array.isArray(dto.videoRows) || dto.videoRows.length > 5000)) throw new BadRequestException('Bad video swings.');
+    if (dto.dataPlayers !== undefined
+      && (!Array.isArray(dto.dataPlayers) || dto.dataPlayers.length > 1000 || dto.dataPlayers.some((p) => typeof p !== 'string'))) {
+      throw new BadRequestException('Bad athletes for data.');
+    }
+    /* With data, the athletes ticked for it (none sent = everyone): the
+       rest are saved like "without Data" -- video only, numbers later. */
+    const dataFor = withData && Array.isArray(dto.dataPlayers) ? new Set(dto.dataPlayers as string[]) : null;
+    const numbersFor = (pid: string) => withData && (!dataFor || dataFor.has(pid));
     const cap = await this.find(id);
     if (!cap.csvText) throw new BadRequestException('Add the session CSV first.');
     const stale = cap.status === 'SAVING' && Date.now() - cap.updatedAt.getTime() > STALE_SAVING_MS;
@@ -384,23 +395,23 @@ export class HitTraxService {
         byPlayer.get(pid)!.add(n);
       }
       if (!byPlayer.size) throw new BadRequestException('No rows are given to an athlete.');
-      /* Video-only: the swings in the videos (an older page sent only those
-         as `rows`, so then every picked row counts). */
-      let inVideo: Set<number> | null = null;
-      if (!withData) {
-        inVideo = new Set<number>();
-        if (Array.isArray(dto.videoRows)) {
-          for (const raw of dto.videoRows) {
-            const n = Number(raw);
-            if (!allowed.has(n)) throw new BadRequestException(`Row ${raw} isn't part of this capture.`);
-            inVideo.add(n);
-          }
-        } else {
-          for (const ns of byPlayer.values()) for (const n of ns) inVideo.add(n);
+      /* The swings in the videos -- what a video-only athlete is saved by.
+         An older page sent none: without data every picked row counts (it
+         sent only those as `rows`); with data nobody was video-only. */
+      const inVideo = new Set<number>();
+      if (Array.isArray(dto.videoRows)) {
+        for (const raw of dto.videoRows) {
+          const n = Number(raw);
+          if (!allowed.has(n)) throw new BadRequestException(`Row ${raw} isn't part of this capture.`);
+          inVideo.add(n);
         }
-        if (![...byPlayer.values()].some((ns) => [...ns].some((n) => inVideo!.has(n)))) {
-          throw new BadRequestException('Pick at least one swing for a video — saving without data saves only videos.');
-        }
+      } else if (!withData) {
+        for (const ns of byPlayer.values()) for (const n of ns) inVideo.add(n);
+      }
+      if (![...byPlayer].some(([pid, ns]) => numbersFor(pid) || [...ns].some((n) => inVideo.has(n)))) {
+        throw new BadRequestException(withData
+          ? 'Tick at least one athlete for their swing numbers, or pick a swing for a video.'
+          : 'Pick at least one swing for a video — saving without data saves only videos.');
       }
       await this.checkPlayers([...byPlayer.keys()]);
       const names = await this.athleteNames([...byPlayer.keys()]);
@@ -411,8 +422,8 @@ export class HitTraxService {
       for (const [playerId, ns] of byPlayer) {
         if (done.some((d) => d.playerId === playerId)) continue; // saved by an earlier, interrupted Save
         const rows = result.rows.filter((r) => ns.has(r.n));
-        if (inVideo) {
-          const vid = rows.filter((r) => inVideo!.has(r.n));
+        if (!numbersFor(playerId)) {
+          const vid = rows.filter((r) => inVideo.has(r.n));
           if (!vid.length) continue; // no video: nothing now (the numbers can be added later)
           const placed = await this.placeOnReport(playerId, new Date(Math.min(...rows.map((r) => r.at))), null, userId);
           done.push({ playerId, name: names[playerId] || '', uploadId: null, reportId: placed.reportId, reportCreated: placed.created, rows: vid.length, metrics: 0, noData: true });

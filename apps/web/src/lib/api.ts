@@ -3910,12 +3910,18 @@ export function getHitTraxReview(id: string) {
     later). `withData: false` = videos only: the swings' numbers are not
     added to anyone's stats; `videoRows` = the swings in the videos. */
 export function saveHitTraxCapture(
-  id: string, rows: { n: number; playerId: string | null }[], opts: { withData?: boolean; videoRows?: number[] } = {},
+  id: string, rows: { n: number; playerId: string | null }[],
+  opts: { withData?: boolean; videoRows?: number[]; dataPlayers?: string[] } = {},
 ) {
   const withData = opts.withData !== false;
+  /* videoRows = the swings in the videos (how a video-only athlete is
+     saved); dataPlayers = with data, the athletes ticked for numbers. */
   return request<{ ok: true; saved: HitTraxSavedAthlete[] }>(`/hittrax/captures/${id}/save`, {
     method: 'POST',
-    body: JSON.stringify({ rows, withData, ...(withData ? {} : { videoRows: opts.videoRows ?? [] }) }),
+    body: JSON.stringify({
+      rows, withData, videoRows: opts.videoRows ?? [],
+      ...(withData && opts.dataPlayers ? { dataPlayers: opts.dataPlayers } : {}),
+    }),
   });
 }
 

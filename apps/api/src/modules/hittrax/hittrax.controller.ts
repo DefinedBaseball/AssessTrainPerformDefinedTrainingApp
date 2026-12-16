@@ -99,10 +99,10 @@ export class HitTraxController {
   }
 
   @Post(':id/save')
-  @ApiOperation({ summary: "Save each athlete's rows onto their most recent Hitting report (withData: false = videos only, no numbers)" })
+  @ApiOperation({ summary: "Save each athlete's rows onto their most recent Hitting report (withData: false = videos only, no numbers; dataPlayers = only these athletes' numbers, the rest video only)" })
   save(
     @Req() req: AuthenticatedRequest, @Param('id') id: string,
-    @Body() dto: { rows?: { n: number; playerId: string | null }[]; withData?: boolean; videoRows?: number[] },
+    @Body() dto: { rows?: { n: number; playerId: string | null }[]; withData?: boolean; videoRows?: number[]; dataPlayers?: string[] },
   ) {
     return this.hittrax.save(id, req.user!.sub, dto);
   }

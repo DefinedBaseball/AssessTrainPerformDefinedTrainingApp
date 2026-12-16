@@ -407,12 +407,16 @@ export function SwingClipPlayer({
 /* ── Save: Quick / Select / no videos ── */
 
 export function SaveChoiceDialog({
-  title, text, quickCount, starredCount = 0, busy, onQuick, onSelect, onQuickNoData, onSelectNoData, onNone, onCancel,
+  title, text, quickCount, starredCount = 0, dataCount, athleteCount, busy, onQuick, onSelect, onQuickNoData, onSelectNoData, onNone, onCancel,
 }: {
   title: string;
   text: React.ReactNode;
   /** Athletes who'd get a Quick Save video. */
   quickCount: number;
+  /** Athletes ticked for swing numbers, of `athleteCount` (not sent = all).
+   *  The rest are video only in the data saves; none = data saves are off. */
+  dataCount?: number;
+  athleteCount?: number;
   /** Starred swings the Quick Save videos add on top of the top 5s. */
   starredCount?: number;
   busy: boolean;
@@ -427,21 +431,27 @@ export function SaveChoiceDialog({
   const quickSub = quickCount === 0
     ? 'No swings with video to use.'
     : `Top ${REEL_SIZE} exit velo for each athlete (no fouls)${starredCount ? ` + ${starredCount} starred swing${starredCount === 1 ? '' : 's'}` : ''} · ${quickCount} video${quickCount === 1 ? '' : 's'}`;
+  const noneTicked = dataCount === 0;
+  const someTicked = dataCount != null && athleteCount != null && dataCount > 0 && dataCount < athleteCount;
+  const offSub = 'No athlete is ticked under Data — use a save without Data below';
   return (
     <div className={styles.overlay} onClick={busy ? undefined : onCancel}>
       <div className={`${styles.dialog} ${styles.choiceDialog}`} role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
         <h2 className={styles.dialogTitle}>{title}</h2>
         <div className={styles.dialogText}>{text}</div>
 
-        <div className={styles.choiceGroup}>Swing data + videos</div>
+        <div className={styles.choiceGroup}>
+          Swing data + videos
+          {someTicked && <span className={styles.choiceGroupNote}> — numbers for the {dataCount} ticked athlete{dataCount === 1 ? '' : 's'}; the other {athleteCount! - dataCount!} get{athleteCount! - dataCount! === 1 ? 's' : ''} video only</span>}
+        </div>
         <div className={styles.choiceGrid}>
-          <button type="button" className={`${styles.choiceBtn} ${styles.choiceMain}`} onClick={onQuick} disabled={busy || quickCount === 0}>
+          <button type="button" className={`${styles.choiceBtn} ${styles.choiceMain}`} onClick={onQuick} disabled={busy || quickCount === 0 || noneTicked}>
             <span className={styles.choiceTitle}>Quick Save</span>
-            <span className={styles.choiceSub}>{quickSub}</span>
+            <span className={styles.choiceSub}>{noneTicked ? offSub : quickSub}</span>
           </button>
-          <button type="button" className={styles.choiceBtn} onClick={onSelect} disabled={busy}>
+          <button type="button" className={styles.choiceBtn} onClick={onSelect} disabled={busy || noneTicked}>
             <span className={styles.choiceTitle}>Select Save</span>
-            <span className={styles.choiceSub}>Pick the swings for each athlete&apos;s video, watch it, or skip an athlete</span>
+            <span className={styles.choiceSub}>{noneTicked ? offSub : 'Pick the swings for each athlete’s video, watch it, or skip an athlete'}</span>
           </button>
         </div>
 
@@ -460,9 +470,11 @@ export function SaveChoiceDialog({
         </div>
 
         <div className={styles.choiceList} style={{ marginTop: 12 }}>
-          <button type="button" className={styles.choiceBtn} onClick={onNone} disabled={busy}>
+          <button type="button" className={styles.choiceBtn} onClick={onNone} disabled={busy || noneTicked}>
             <span className={styles.choiceTitle}>Save without videos</span>
-            <span className={styles.choiceSub}>Only the swing numbers are saved</span>
+            <span className={styles.choiceSub}>
+              {noneTicked ? 'No athlete is ticked under Data' : someTicked ? 'Only the ticked athletes’ swing numbers are saved' : 'Only the swing numbers are saved'}
+            </span>
           </button>
         </div>
         <div className={styles.dialogActions} style={{ alignItems: 'center' }}>
@@ -477,7 +489,7 @@ export function SaveChoiceDialog({
 /* ── Select Save: pick each athlete's swings ── */
 
 export function SwingPicker({
-  rows, picks, clips, athletes, nameFor, startedAt, busy, withData = true, onBack, onSave,
+  rows, picks, clips, athletes, nameFor, startedAt, busy, withData = true, videoOnly, onBack, onSave,
 }: {
   rows: HitTraxReviewRow[];
   picks: Record<number, string | null>;
@@ -489,6 +501,8 @@ export function SwingPicker({
   busy: boolean;
   /** false = "Select Save without Data": only the videos are saved. */
   withData?: boolean;
+  /** With data: athletes unticked under Data -- they get only their video. */
+  videoOnly?: Set<string>;
   onBack: () => void;
   /** Each athlete's swings for their video, in video order (no entry = no video). */
   onSave: (plan: Map<string, HitTraxReviewRow[]>) => void;
@@ -506,6 +520,11 @@ export function SwingPicker({
   }, [rows, picks, clips]);
 
   const quick = useMemo(() => reelRows(rows, picks, clips), [rows, picks, clips]);
+  /* Whose swing numbers this Save adds: nobody's without data, else the
+     athletes ticked under Data. Nobody's -> it saves only videos. */
+  const numbersFor = (pid: string) => withData && !videoOnly?.has(pid);
+  const anyNumbers = athletes.some(numbersFor);
+  const someVideoOnly = withData && athletes.some((pid) => !numbersFor(pid));
   const [chosen, setChosen] = useState<Record<string, number[]>>(() => {
     const out: Record<string, number[]> = {};
     for (const pid of athletes) out[pid] = (quick.get(pid) ?? []).map((r) => r.n);
@@ -591,6 +610,7 @@ export function SwingPicker({
           Each athlete starts with their top {REEL_SIZE} exit velo plus any swings starred (★) in the live list. Tick swings to add them (up to {MAX_PICKED}), untick to take them out,
           or press <strong>No video</strong> to skip that athlete. Each swing plays for {CLIP_SECONDS} s (half speed).
           {!withData && <> <strong>Only the videos are saved</strong> — no swing numbers go on anyone&apos;s stats, and an athlete with no video gets nothing. Their numbers can still be added later from this saved session.</>}
+          {someVideoOnly && <> Athletes marked <strong className={styles.noDataTag}>no data</strong> get just their video — no swing numbers (they can be added later from the saved session).</>}
         </p>
         {err && <div className={styles.errorBox} style={{ marginTop: 0 }}>{err}</div>}
 
@@ -604,10 +624,12 @@ export function SwingPicker({
               <section key={pid} className={styles.pickBlock}>
                 <div className={styles.row} style={{ marginBottom: 8 }}>
                   <strong className={styles.pickName}>{nameFor(pid)}</strong>
+                  {withData && !numbersFor(pid) && <span className={`${styles.small} ${styles.noDataTag}`}>no data · video only</span>}
                   <span className={`${styles.small} ${styles.muted}`}>
                     {list.length === 0 ? 'no swings with video'
                       : sel.size === 0 ? 'no video'
                       : `${sel.size} swing${sel.size === 1 ? '' : 's'} · ${sel.size * CLIP_SECONDS} s video`}
+                    {withData && !numbersFor(pid) && (list.length === 0 || sel.size === 0) ? ' — not saved now' : ''}
                   </span>
                   <span className={styles.spacer} />
                   {list.length > 0 && (
@@ -690,9 +712,9 @@ export function SwingPicker({
           </span>
           <span className={styles.spacer} />
           <button type="button" className="btn btn-outline" onClick={onBack} disabled={busy}>Back</button>
-          <button type="button" className="btn btn-primary" onClick={() => onSave(plan)} disabled={busy || (!withData && plan.size === 0)}>
+          <button type="button" className="btn btn-primary" onClick={() => onSave(plan)} disabled={busy || (!anyNumbers && plan.size === 0)}>
             {busy ? 'Saving…'
-              : !withData ? (plan.size === 0 ? 'Pick a swing to upload' : `Upload ${plan.size} video${plan.size === 1 ? '' : 's'} (no data)`)
+              : !anyNumbers ? (plan.size === 0 ? 'Pick a swing to upload' : `Upload ${plan.size} video${plan.size === 1 ? '' : 's'} (no data)`)
               : plan.size === 0 ? 'Save without videos' : `Save + upload ${plan.size} video${plan.size === 1 ? '' : 's'}`}
           </button>
         </div>
