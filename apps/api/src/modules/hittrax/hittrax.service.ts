@@ -39,12 +39,12 @@ export interface PitchInput {
   foul: boolean; marked: boolean; late: boolean; playerId: string | null; starred: boolean;
 }
 
-/** One athlete's part of a Save. `noData`: a video-only save (Save w/o
- *  Data: weighted balls, drills) -- no swing numbers were stored, so
+/** One athlete's part of a Save. `noData`: a video-only save (Video ticked,
+ *  Data not: weighted balls, drills) -- no swing numbers were stored, so
  *  `uploadId` is null and `rows` is the swings in the athlete's video.
  *  `videoRows`: swings in the athlete's video when their numbers were saved
- *  too (Save w Data), or -- with `addedAt`, the numbers added later from the
- *  Saved screen -- the video saved before that. */
+ *  too (Data + Video), or -- with `addedAt`, the numbers added later from
+ *  the Saved screen -- the video saved before that. */
 export interface SavedAthlete {
   playerId: string; name: string; uploadId: string | null; reportId: string; reportCreated: boolean; rows: number; metrics: number;
   noData?: boolean;
@@ -347,10 +347,10 @@ export class HitTraxService {
    *  their most recent Hitting report (a new "HitTrax Session" report only
    *  when they have none). `rows` is the coach's final pick per CSV row.
    *
-   *  `dataPlayers` = the athletes ticked "Save w Data" (not sent = everyone):
-   *  their numbers are added. Anyone else with a swing in `videoRows` (the
-   *  swings in the videos) is "Save w/o Data": they just get the report their
-   *  video goes on -- the same one a data save would use. The rest get
+   *  `dataPlayers` = the athletes ticked "Data" (not sent = everyone): their
+   *  numbers are added. Anyone else with a swing in `videoRows` (the swings
+   *  in the videos) is "Video" only: they just get the report their video
+   *  goes on -- the same one a data save would use. The rest get
    *  nothing now. `withData: false` (older pages) = nobody's numbers. Every
    *  row's athlete is kept either way (`rowsByPlayer`), so the Saved screen
    *  can show the session and add the numbers later. */
@@ -364,8 +364,8 @@ export class HitTraxService {
       && (!Array.isArray(dto.dataPlayers) || dto.dataPlayers.length > 1000 || dto.dataPlayers.some((p) => typeof p !== 'string'))) {
       throw new BadRequestException('Bad athletes for data.');
     }
-    /* The athletes ticked Save w Data (none sent = everyone): the rest are
-       saved like Save w/o Data -- video only, numbers later. */
+    /* The athletes ticked Data (none sent = everyone): the rest are saved
+       video only (if they have one), numbers later. */
     const dataFor = withData && Array.isArray(dto.dataPlayers) ? new Set(dto.dataPlayers as string[]) : null;
     const numbersFor = (pid: string) => withData && (!dataFor || dataFor.has(pid));
     const cap = await this.find(id);
@@ -409,7 +409,7 @@ export class HitTraxService {
       }
       if (![...byPlayer].some(([pid, ns]) => numbersFor(pid) || [...ns].some((n) => inVideo.has(n)))) {
         throw new BadRequestException(withData
-          ? 'Tick Save w Data or Save w/o Data for at least one athlete (Save w/o Data needs a swing in their video).'
+          ? 'Tick Data or Video for at least one athlete (Video needs a swing in their video).'
           : 'Pick at least one swing for a video — saving without data saves only videos.');
       }
       await this.checkPlayers([...byPlayer.keys()]);

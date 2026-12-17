@@ -567,11 +567,11 @@
 }
 .rowPicked td { background: rgba(46, 184, 114, 0.08); }
 
-/* Check the match: Save w Data / Save w/o Data per athlete (neither = not
+/* Check the match: Data / Video boxes per athlete (neither = not
    saved now), and the athlete's name / video opening their swings. */
 .saveCol { width: 1%; text-align: center; }
 .table th.saveCol { text-align: center; padding-left: 6px; padding-right: 6px; }
-/* Header: the box above its words, kept narrow ("Save w / Data"). */
+/* Header: the box above its word, kept narrow. */
 .table th.saveCol .dataHead {
   flex-direction: column;
   gap: 3px;

@@ -3808,11 +3808,11 @@ export interface HitTraxPitch {
 
 export interface HitTraxSavedAthlete {
   playerId: string; name: string; uploadId: string | null; reportId: string; reportCreated: boolean; rows: number; metrics: number;
-  /** Saved "w/o Data": only the video went on the report, no swing numbers. */
+  /** Saved Video only: just the video went on the report, no swing numbers. */
   noData?: boolean;
   /** The numbers were added later from the Saved screen. */
   addedAt?: string;
-  /** Swings in their video, saved with their numbers (Save w Data) -- or,
+  /** Swings in their video, saved with their numbers (Data + Video) -- or,
    *  with `addedAt`, in the video-only save before the numbers were added. */
   videoRows?: number;
 }
@@ -3932,9 +3932,9 @@ export function getHitTraxReview(id: string) {
 }
 
 /** `rows` = every row's athlete (kept, so the saved session can be viewed
-    later). `dataPlayers` = the athletes ticked Save w Data (their numbers
-    are added); `videoRows` = the swings in the videos (how a Save w/o Data
-    athlete is saved). `withData: false` = nobody's numbers. */
+    later). `dataPlayers` = the athletes ticked Data (their numbers are
+    added); `videoRows` = the swings in the videos (how a Video-only athlete
+    is saved). `withData: false` = nobody's numbers. */
 export function saveHitTraxCapture(
   id: string, rows: { n: number; playerId: string | null }[],
   opts: { withData?: boolean; videoRows?: number[]; dataPlayers?: string[] } = {},

@@ -15,7 +15,7 @@ import {
   matchClips, pickVideoFolder, type ClipHandle, type FsDir,
 } from '@/lib/hittrax/video-folder';
 import { joinClips, readClip } from '@/lib/hittrax/mp4-reel';
-import { MAX_PICKED, REEL_SIZE, isFoul, orderRows, type AthletePlan, type ReelOrder } from '@/lib/hittrax/save-plan';
+import { MAX_PICKED, REEL_SIZE, isFoul, orderRows, type AthletePlan, type ReelOrder, type SaveBox } from '@/lib/hittrax/save-plan';
 import theme from '../dashTheme.module.css';
 import { StarIcon, fmtTime } from './ui';
 import styles from './hittrax.module.css';
@@ -369,7 +369,7 @@ export function AthleteSwings({
   startedAt: string;
   /** Saved by an earlier Save that stopped part-way: shown, not changed. */
   locked: boolean;
-  onTick: (m: 'data' | 'video') => void;
+  onTick: (box: SaveBox) => void;
   /** Put a swing in the video or take it out. */
   onToggle: (n: number) => void;
   /** Set the video's swings outright; null = back to the start (top 5 + ★). */
@@ -437,15 +437,19 @@ export function AthleteSwings({
     setPreview(null);
   };
 
+  const { data, video } = plan.boxes;
+  const off = locked || !video; // the video can't be changed
   const modeText = locked
     ? 'Already saved by the earlier Save — nothing here changes now.'
-    : plan.mode === 'data'
-      ? <><strong>Save w Data:</strong> their {plural(plan.rows.length, 'swing')} go on their stats{k ? `, plus a video of ${plural(k, 'swing')}` : ' (no video)'}.</>
-      : plan.mode === 'video'
-        ? (k
-          ? <><strong className={styles.noDataTag}>Save w/o Data:</strong> only the video of {plural(k, 'swing')} is saved — no numbers go on their stats.</>
-          : <><strong className={styles.noDataTag}>Save w/o Data</strong> needs at least one swing in the video — tick one below, or they aren&apos;t saved.</>)
-        : <><strong className={styles.noDataTag}>Not saved</strong> — tick Save w Data or Save w/o Data.</>;
+    : data && video && k
+      ? <><strong>Data + Video:</strong> their {plural(plan.rows.length, 'swing')} go on their stats, plus a video of {plural(k, 'swing')}.</>
+      : data
+        ? <><strong className={styles.noDataTag}>Data only:</strong> their {plural(plan.rows.length, 'swing')} go on their stats, no video{video ? ' — tick swings below for one' : ''}.</>
+        : video
+          ? (k
+            ? <><strong className={styles.noDataTag}>Video only:</strong> the video of {plural(k, 'swing')} is saved — no numbers go on their stats.</>
+            : <><strong className={styles.noDataTag}>Video</strong> needs at least one swing — tick one below, or they aren&apos;t saved.</>)
+          : <><strong className={styles.noDataTag}>Not saved</strong> — tick Data, Video, or both.</>;
 
   return (
     <div className={styles.overlay}>
@@ -456,12 +460,12 @@ export function AthleteSwings({
           </h2>
           <span className={styles.spacer} />
           <label className={styles.dataHead}>
-            <input type="checkbox" checked={plan.mode === 'data'} disabled={locked} onChange={() => onTick('data')} />
-            Save w Data
+            <input type="checkbox" checked={data} disabled={locked} onChange={() => onTick('data')} />
+            Data
           </label>
           <label className={styles.dataHead}>
-            <input type="checkbox" checked={plan.mode === 'video'} disabled={locked} onChange={() => onTick('video')} />
-            Save w/o Data
+            <input type="checkbox" checked={video} disabled={locked} onChange={() => onTick('video')} />
+            Video
           </label>
         </div>
         <p className={styles.small} style={{ margin: '0 0 4px' }}>{modeText}</p>
@@ -473,18 +477,18 @@ export function AthleteSwings({
         {err && <div className={styles.errorBox} style={{ marginTop: 0, marginBottom: 8 }}>{err}</div>}
 
         <div className={styles.row} style={{ marginBottom: 8 }}>
-          <strong className={styles.small}>{locked ? 'Saved earlier' : k ? `Video: ${plural(k, 'swing')} · ${k * CLIP_SECONDS} s` : 'No video'}</strong>
+          <strong className={styles.small}>{locked ? 'Saved earlier' : !video ? 'Video off — tick Video to save one' : k ? `Video: ${plural(k, 'swing')} · ${k * CLIP_SECONDS} s` : 'No video'}</strong>
           <span className={styles.spacer} />
           <span className={`${styles.small} ${styles.muted}`}>Order in the video:</span>
           <div className={styles.chips} style={{ margin: 0 }}>
-            <button type="button" className={`${styles.chip} ${plan.order === 'ev' ? styles.chipOn : ''}`} onClick={() => onOrder('ev')} disabled={locked}>Hardest hit first</button>
-            <button type="button" className={`${styles.chip} ${plan.order === 'time' ? styles.chipOn : ''}`} onClick={() => onOrder('time')} disabled={locked}>As they happened</button>
+            <button type="button" className={`${styles.chip} ${plan.order === 'ev' ? styles.chipOn : ''}`} onClick={() => onOrder('ev')} disabled={off}>Hardest hit first</button>
+            <button type="button" className={`${styles.chip} ${plan.order === 'time' ? styles.chipOn : ''}`} onClick={() => onOrder('time')} disabled={off}>As they happened</button>
           </div>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSet(null)} disabled={locked || plan.isDefault || withClip.length === 0}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSet(null)} disabled={off || plan.isDefault || withClip.length === 0}>
             Top {REEL_SIZE}{hasStars ? ' + ★' : ''}
           </button>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSet([])} disabled={locked || k === 0}>No video</button>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => void showPreview()} disabled={locked || k === 0 || building}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => onSet([])} disabled={off || k === 0}>Untick all</button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => void showPreview()} disabled={off || k === 0 || building}>
             {building ? 'Building…' : 'Watch video'}
           </button>
         </div>
@@ -509,14 +513,14 @@ export function AthleteSwings({
                 const clip = clips.has(r.n);
                 const on = inVideo.has(r.n);
                 return (
-                  <tr key={r.n} className={on ? styles.rowPicked : ''}>
+                  <tr key={r.n} className={on && video ? styles.rowPicked : ''}>
                     <td className={styles.check}>
                       <input
                         type="checkbox"
                         checked={on}
-                        disabled={locked || !clip || (!on && full)}
+                        disabled={off || !clip || (!on && full)}
                         onChange={() => onToggle(r.n)}
-                        title={!clip ? 'No video for this swing' : !on && full ? `At most ${MAX_PICKED} swings in a video` : undefined}
+                        title={!clip ? 'No video for this swing' : !video ? 'Tick Video to choose swings' : !on && full ? `At most ${MAX_PICKED} swings in a video` : undefined}
                         aria-label={`Put swing ${r.n} in ${name}’s video`}
                       />
                     </td>
