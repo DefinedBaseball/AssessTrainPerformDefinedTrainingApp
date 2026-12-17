@@ -24,12 +24,14 @@ const API_PROXY_TARGET = process.env.API_PROXY_TARGET || 'http://localhost:3001'
  *
  * 'unsafe-inline' scripts stay for now -- Next.js and the theme bootstrap
  * use inline scripts; removing it needs per-request nonces (a later step).
- * 'unsafe-eval' only in dev (React dev tooling). */
+ * 'unsafe-eval' only in dev (React dev tooling). 'wasm-unsafe-eval' lets
+ * WebAssembly run (NOT JavaScript eval): the TrackMan video page reads the
+ * athlete's name off each video with tesseract.js, which is WebAssembly. */
 const isDev = process.env.NODE_ENV !== 'production';
 const CSP_REPORT_PATH = '/api/health/csp-report';
 const cspDirectives = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''}`,
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'${isDev ? " 'unsafe-eval'" : ''}`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://api.fontshare.com",
   "font-src 'self' data: https://fonts.gstatic.com https://cdn.fontshare.com",
   "img-src 'self' data: blob: https:",

@@ -211,10 +211,18 @@
 [data-theme="light"] .tileFoot { border-top-color: rgba(0, 0, 0, 0.12); }
 [data-theme="light"] .tileHint { color: rgba(17, 18, 20, 0.6); }
 
-/* Four tiles (coaches see HitTrax too): one row on wide screens, 2 x 2 below. */
+/* Four tiles: one row on wide screens, 2 x 2 below. */
 .grid4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 @media (max-width: 1500px) {
   .grid4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* Five tiles (coaches see HitTrax + TrackMan too): three across, then two
+   wider ones under them. */
+.grid5 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.grid5 > :nth-child(-n + 3) { grid-column: span 2; }
+.grid5 > :nth-child(n + 4) { grid-column: span 3; }
+@media (max-width: 1100px) {
+  .grid5 > :nth-child(n) { grid-column: auto; }
 }
 @media (max-width: 1100px) {
   .grid { grid-template-columns: 1fr; }

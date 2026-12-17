@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --port 3000",
-    "build": "next build",
+    "dev": "node scripts/copy-tesseract.js && next dev --port 3000",
+    "build": "node scripts/copy-tesseract.js && next build",
     "start": "next start",
     "lint": "eslint .",
     "test:e2e": "playwright test"
@@ -15,12 +15,14 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@react-pdf/renderer": "^4.4.1",
     "@sentry/nextjs": "10.75.2",
+    "@tesseract.js-data/eng": "1.0.0",
     "dompurify": "^3.4.17",
     "html2canvas": "^1.4.1",
     "next": "15.5.29",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "recharts": "^2.15.4",
+    "tesseract.js": "7.0.0",
     "tus-js-client": "^4.3.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },

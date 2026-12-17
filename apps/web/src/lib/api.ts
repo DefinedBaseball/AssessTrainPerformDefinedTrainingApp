@@ -2503,15 +2503,23 @@ export async function removeIntegrationLink(id: string) {
 /* ── Email inbox: TrackMan reports emailed to the app (Admin) ── */
 export interface InboxEmailResult {
   athleteName?: string | null; sessionDate?: string | null; sessionType?: string | null;
-  athlete?: string; matchedBy?: 'link' | 'name'; pitches?: number; createdReport?: boolean; date?: string;
+  athlete?: string; matchedBy?: 'link' | 'name' | 'picked'; pitches?: number; createdReport?: boolean; date?: string;
   reason?: string; error?: string; note?: string;
   /** Placed, but the athlete's Pitching tab is hidden (not marked P / eye-toggled off). */
   warning?: string;
+  /** A TrackMan video (not a PDF). */
+  kind?: 'video';
+  /** Video: "TrackMan · Fastball · 87.0 mph". */
+  title?: string;
+  /** Video: the name was nearly read as this athlete -- a coach confirms. */
+  suggestedPlayerId?: string; suggestedName?: string;
 }
 export interface InboxEmailRow {
   id: string; fromAddress: string; fromName: string | null; subject: string | null; receivedAt: string;
   /** received | processing | processed | unmatched | held | duplicate | ignored | error */
   status: string;
+  /** pdf | csv | video (null = not a file we read). */
+  kind?: 'pdf' | 'csv' | 'video' | null;
   filename: string | null; fileSize: number | null; athleteName: string | null; sessionDate: string | null;
   playerId: string | null; reportId: string | null; result: InboxEmailResult; processedAt: string | null;
 }
@@ -2541,6 +2549,22 @@ export async function processInboxEmail(id: string) {
 export async function removeInboxSender(email: string) {
   return request<{ ok: true }>('/integrations/inbox/senders/remove', { method: 'POST', body: JSON.stringify({ email }) });
 }
+/* ── TrackMan videos: bulk upload (/trackman-videos) ── */
+export interface TrackmanVideoRoster {
+  athletes: { id: string; firstName: string; lastName: string }[];
+  /** Every name an athlete may appear under on a video (their own + saved TrackMan names). */
+  names: { playerId: string; name: string }[];
+}
+export async function getTrackmanVideoRoster() {
+  return request<TrackmanVideoRoster>('/integrations/trackman-videos/roster');
+}
+/** The athlete's most recent Pitching report (a new "TrackMan Session" one if none). */
+export async function trackmanVideoReport(playerId: string) {
+  return request<{ reportId: string; created: boolean; date: string; warning?: string }>(
+    `/integrations/trackman-videos/athletes/${encodeURIComponent(playerId)}/report`, { method: 'POST' },
+  );
+}
+
 /** Try the inbox with a PDF, as if this admin had emailed it. */
 export async function testInboxUpload(file: File): Promise<InboxEmailRow> {
   const formData = new FormData();

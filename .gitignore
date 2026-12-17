@@ -11,6 +11,10 @@ apps/mobile/
 # Uploaded / runtime media — served from S3/Bunny in production, must never
 # be committed (kept the repo at ~2 GB and would choke deploy clones).
 apps/api/uploads/
+# Text reader files copied from node_modules by apps/web/scripts/copy-tesseract.js
+apps/web/public/tesseract/
+# Pinned FFmpeg build fetched by apps/api/scripts/get-ffmpeg.js (dev + Render build)
+apps/api/bin/
 
 # Packaged export + scratch artifacts that don't belong in the deploy repo.
 base44-bundle/

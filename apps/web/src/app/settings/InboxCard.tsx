@@ -3,11 +3,13 @@
 /* ─────────────────────────────────────────────────────────────────────────
    Settings → Integrations → Email Inbox (Admin).
 
-   Coaches email a TrackMan Session Report PDF to the inbox address; the app
-   reads the athlete's name off the report and adds it to their Pitching
-   report. This card shows the address, who may send to it, every email
-   received and where it went -- with the fixes for the ones that didn't:
-     • Needs athlete  → pick the athlete (remembered for that name)
+   Coaches email a TrackMan Session Report PDF -- or a TrackMan pitch video --
+   to the inbox address; the app reads the athlete's name off it (a video:
+   off the picture) and adds it to their Pitching report. This card shows the
+   address, who may send to it, every email received and where it went --
+   with the fixes for the ones that didn't:
+     • Needs athlete  → pick the athlete (a PDF: remembered for that name;
+                        a video: just that video)
      • Held           → allow the sender (remembered), then it's placed
      • Error          → process again
    "Try it with a PDF" runs the same steps on a file, no email needed.
@@ -51,6 +53,18 @@ function day(date?: string | null): string {
 /** One line saying where an email went, or why it didn't. */
 function outcomeText(e: api.InboxEmailRow): string {
   const r = e.result || {};
+  if (e.kind === 'video') {
+    switch (e.status) {
+      case 'processed':
+        return `${r.athlete ?? 'Athlete'} · ${r.title ?? 'TrackMan video'} · ${r.createdReport ? 'new Pitching report' : `added to their Pitching report of ${day(r.date)}`}${r.matchedBy === 'picked' ? ' · athlete picked' : ''}`;
+      case 'unmatched': return r.reason || "Couldn't read a name on the video — pick the athlete";
+      case 'held': return `${r.reason || 'Sender not allowed'} — allow them to add this video`;
+      case 'duplicate': return `${r.athlete ?? 'Athlete'} · this video was already added`;
+      case 'ignored': return r.note || 'Nothing to read in this email';
+      case 'error': return r.error || 'Could not read this video';
+      default: return isStuck(e) ? 'Interrupted while reading — process it again' : 'Reading the video…';
+    }
+  }
   switch (e.status) {
     case 'processed':
       return `${r.athlete ?? 'Athlete'} · ${r.pitches ?? '?'} pitches${e.sessionDate ? ` from ${day(e.sessionDate)}` : ''} · ${r.createdReport ? 'new Pitching report' : `added to their Pitching report of ${day(r.date)}`}${r.matchedBy === 'link' ? ' · saved link' : ''}`;
@@ -86,7 +100,7 @@ export function InboxCard() {
     return () => clearTimeout(t);
   }, [working, data, load]);
 
-  const needsAthletes = !!data?.emails.some((e) => e.status === 'unmatched' && e.athleteName);
+  const needsAthletes = !!data?.emails.some((e) => e.status === 'unmatched' && (e.athleteName || e.kind === 'video'));
   useEffect(() => {
     if (!needsAthletes || athletes.length) return;
     api.getPlayers()
@@ -125,7 +139,7 @@ It will be ADDED to the most recent Pitching report of the athlete named on the 
   return (
     <div className={styles.card}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-        <h3 className={styles.cardTitle} style={{ margin: 0 }}>Email Inbox — TrackMan Reports</h3>
+        <h3 className={styles.cardTitle} style={{ margin: 0 }}>Email Inbox — TrackMan Reports + Videos</h3>
         <span style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <input ref={fileRef} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => tryFile(e.target.files?.[0])} />
           <button type="button" className={styles.btnSecondary} disabled={testing} onClick={() => fileRef.current?.click()}>
@@ -135,9 +149,10 @@ It will be ADDED to the most recent Pitching report of the athlete named on the 
         </span>
       </div>
       <p className={styles.cardDesc}>
-        Email a TrackMan Session Report PDF to the address below. The app reads the athlete&rsquo;s name off the report
-        and adds it to that athlete&rsquo;s most recent Pitching report, beside any TrackMan data already there &mdash;
-        nothing is replaced. A new &ldquo;TrackMan Session&rdquo; report is made only if they don&rsquo;t have one.
+        Email a TrackMan Session Report PDF &mdash; or a TrackMan pitch video, one per email &mdash; to the address
+        below. The app reads the athlete&rsquo;s name off it and adds it to that athlete&rsquo;s most recent Pitching
+        report, beside anything already there &mdash; nothing is replaced. A new &ldquo;TrackMan Session&rdquo; report is
+        made only if they don&rsquo;t have one. Lots of videos at once? Use Videos &rarr; TrackMan on the iPad instead.
       </p>
 
       {data && (
@@ -199,6 +214,7 @@ It will be ADDED to the most recent Pitching report of the athlete named on the 
                     <span style={{ fontWeight: 700, minWidth: 0, wordBreak: 'break-word' }}>
                       {e.athleteName || e.filename || e.subject || 'Email'}
                     </span>
+                    {e.kind === 'video' && <span style={pill('rgba(240,128,48,0.18)', '#c2410c')}>VIDEO</span>}
                     {STATUS[e.status] && <span style={STATUS[e.status].style}>{STATUS[e.status].label}</span>}
                     <span style={{ fontSize: 12, color: 'var(--text-muted)', minWidth: 0, wordBreak: 'break-word' }}>
                       {when(e.receivedAt)} · from {e.fromName ? `${e.fromName} ` : ''}&lt;{e.fromAddress}&gt;{e.filename ? ` · ${e.filename}` : ''}
@@ -214,26 +230,30 @@ It will be ADDED to the most recent Pitching report of the athlete named on the 
                     {(e.status === 'processed' || e.status === 'duplicate') && e.playerId && (
                       <Link href={`/athletes/${e.playerId}?tab=pitching`} className={styles.btnSecondary}>Open report</Link>
                     )}
-                    {e.status === 'unmatched' && e.athleteName && (
-                      <>
-                        <select aria-label={`Athlete for "${e.athleteName}"`} className={styles.input} style={{ maxWidth: 220 }}
-                          value={pick[e.id] ?? ''} onChange={(ev) => setPick((m) => ({ ...m, [e.id]: ev.target.value }))}>
-                          <option value="">Pick athlete…</option>
-                          {athletes.map((a) => <option key={a.id} value={a.id}>{a.lastName}, {a.firstName}</option>)}
-                        </select>
-                        <button type="button" className={styles.btn} disabled={busyId === e.id || !pick[e.id]}
-                          onClick={() => run(e.id, () => api.linkInboxEmail(e.id, pick[e.id]), 'Could not link that athlete')}>
-                          {busyId === e.id ? 'Linking…' : 'Link'}
-                        </button>
-                      </>
-                    )}
+                    {e.status === 'unmatched' && (e.athleteName || e.kind === 'video') && (() => {
+                      /* A video the name was nearly read off: that athlete is picked already. */
+                      const chosen = pick[e.id] ?? (e.kind === 'video' ? e.result?.suggestedPlayerId ?? '' : '');
+                      return (
+                        <>
+                          <select aria-label={`Athlete for "${e.athleteName || e.filename || 'this email'}"`} className={styles.input} style={{ maxWidth: 220 }}
+                            value={chosen} onChange={(ev) => setPick((m) => ({ ...m, [e.id]: ev.target.value }))}>
+                            <option value="">Pick athlete…</option>
+                            {athletes.map((a) => <option key={a.id} value={a.id}>{a.lastName}, {a.firstName}</option>)}
+                          </select>
+                          <button type="button" className={styles.btn} disabled={busyId === e.id || !chosen}
+                            onClick={() => run(e.id, () => api.linkInboxEmail(e.id, chosen), 'Could not link that athlete')}>
+                            {busyId === e.id ? 'Adding…' : e.kind === 'video' ? 'Add to athlete' : 'Link'}
+                          </button>
+                        </>
+                      );
+                    })()}
                     {e.status === 'held' && (
                       <button type="button" className={styles.btn} disabled={busyId === e.id}
                         onClick={() => { if (window.confirm(`Allow ${e.fromAddress} to send reports from now on?`)) void run(e.id, () => api.allowInboxSender(e.id), 'Could not allow that sender'); }}>
                         {busyId === e.id ? 'Working…' : 'Allow sender'}
                       </button>
                     )}
-                    {(e.status === 'error' || (e.status === 'unmatched' && !e.athleteName) || isStuck(e)) && (
+                    {(e.status === 'error' || (e.status === 'unmatched' && !e.athleteName && e.kind !== 'video') || isStuck(e)) && (
                       <button type="button" className={styles.btnSecondary} disabled={busyId === e.id}
                         onClick={() => run(e.id, () => api.processInboxEmail(e.id), 'Could not process that email')}>
                         {busyId === e.id ? 'Working…' : 'Process again'}

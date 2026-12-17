@@ -41,7 +41,7 @@ export class InboxController {
   @ApiBearerAuth()
   @Roles('COACH')
   @AdminOnly()
-  @ApiOperation({ summary: 'This name on TrackMan reports = this athlete; retries waiting emails (admin)' })
+  @ApiOperation({ summary: 'This name on TrackMan reports = this athlete (a video: this video is theirs); retries waiting emails (admin)' })
   link(@Req() req: AuthenticatedRequest, @Param('id') id: string, @Body() dto: { playerId?: string }) {
     if (!dto?.playerId) throw new BadRequestException('Pick an athlete');
     return this.inbox.link(id, dto.playerId, req.user!.sub);
@@ -80,9 +80,9 @@ export class InboxController {
   @Roles('COACH')
   @AdminOnly()
   @Throttle({ short: { limit: 20, ttl: 600_000 } })
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024 } }))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 50 * 1024 * 1024 } }))
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Try the inbox with a PDF, as if this admin emailed it (admin)' })
+  @ApiOperation({ summary: 'Try the inbox with a PDF or a TrackMan video, as if this admin emailed it (admin)' })
   testUpload(@Req() req: AuthenticatedRequest, @UploadedFile() file: any) {
     return this.inbox.testUpload({ sub: req.user!.sub, email: req.user!.email }, file);
   }

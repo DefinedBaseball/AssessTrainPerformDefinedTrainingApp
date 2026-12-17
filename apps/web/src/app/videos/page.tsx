@@ -13,6 +13,9 @@
      • HitTrax       — reads the HitTrax screen on the HitTrax PC and
                        splits the session's swings between athletes
                        (/hittrax; Admin + Coach, not Viewer)
+     • TrackMan      — bulk TrackMan pitch videos: reads each athlete's
+                       name off the video (/trackman-videos; Admin +
+                       Coach, not Viewer)
    With Training + Live now reachable from this single Videos
    landing page, the standalone Live entry was retired from the
    sidebar.
@@ -127,6 +130,26 @@ const MODES: ModeCard[] = [
       </svg>
     ),
   },
+  {
+    href: '/trackman-videos',
+    label: 'TrackMan',
+    eyebrow: 'Pitch Video',
+    rgb: '240,128,48',
+    blurb:
+      "Add the pitch videos TrackMan saved — from the iPad's Camera Roll or Files, as many as you like. The app reads each athlete's name off the video and puts it on their most recent Pitching report. Check the list, then Upload.",
+    coachOnly: true,
+    noViewer: true,
+    icon: (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        {/* Radar sweep over a ball in flight. */}
+        <path d="M3 20a9 9 0 0 1 9-9" />
+        <path d="M3 20a14 14 0 0 1 14-14" />
+        <path d="M3 20h18" />
+        <path d="M3 20l8-8" />
+        <circle cx="17.5" cy="9.5" r="1.6" fill="currentColor" stroke="none" />
+      </svg>
+    ),
+  },
 ];
 
 export default function VideosPage() {
@@ -157,7 +180,7 @@ export default function VideosPage() {
         subtitle="Every clip on the roster, plus the Session Video and Live capture sessions."
       />
 
-      <div className={`${styles.grid} ${visibleModes.length === 4 ? styles.grid4 : ''}`}>
+      <div className={`${styles.grid} ${visibleModes.length === 4 ? styles.grid4 : ''} ${visibleModes.length === 5 ? styles.grid5 : ''}`}>
         {visibleModes.map((mode, i) => (
           <Link
             key={mode.href}

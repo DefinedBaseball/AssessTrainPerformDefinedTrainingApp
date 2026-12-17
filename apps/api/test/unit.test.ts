@@ -38,6 +38,11 @@ import { MN_HIGH_SCHOOLS } from '../src/modules/high-schools/mn-high-schools.dat
 import { collegeKey } from '../src/modules/colleges/colleges.service';
 import { NCAA_COLLEGES } from '../src/modules/colleges/ncaa-colleges.data';
 import { isPossibleReading, cleanPitchFields, describeReading, describeRange, withPossible, POSSIBLE_ONLY, keepPossible } from '../src/common/metric-limits';
+import { matchName, decideAthlete, readPitchType, readSpeed, majority, videoTitle, normRead, readVideo, pixelBox, inkRgba, NAME_BOX, SPEED_BOX, PITCH_BOX } from '../src/modules/integrations/trackman-video/trackman-video-read';
+import type { FrameReader } from '../src/modules/integrations/trackman-video/trackman-video-read';
+import { ffmpegInput } from '../src/modules/integrations/trackman-video/trackman-video-frames';
+import { readFileSync } from 'fs';
+import * as path from 'path';
 import { typedValueProblems } from '../src/modules/reports/typed-limits';
 import {
   trackmanAggregates, metricTables, contentTables, removeFromContent, restoreToContent, recomputeBox, captureRowFor,
@@ -1118,6 +1123,9 @@ async function inboxTests() {
     assertEqual(reportFileKind('x.bin', 'application/pdf'), 'pdf', 'pdf by type');
     assertEqual(reportFileKind('data.csv', ''), 'csv', 'csv');
     assertEqual(reportFileKind('photo.jpg', 'image/jpeg'), null, 'other');
+    assertEqual(reportFileKind('Trackman Capture.MOV', ''), 'video', 'mov by name');
+    assertEqual(reportFileKind('clip', 'video/mp4'), 'video', 'mp4 by type');
+    assertEqual(reportFileKind('x.webm', 'video/webm'), null, 'other video types are not read');
     assert(addressedToInbox(['TrackMan <trackman@abc.resend.app>'], ['trackman@abc.resend.app']), 'to inbox');
     assert(!addressedToInbox(['other@abc.resend.app'], ['trackman@abc.resend.app']), 'other address');
     assert(addressedToInbox(['anything@abc.resend.app'], []), 'no filter = any');
@@ -1600,6 +1608,121 @@ async function playerDataTests() {
   });
 }
 
+async function trackmanVideoTests() {
+  /* Reading the athlete's name off a TrackMan video (trackman-video-read.ts).
+     Reads below copy the misreads tesseract made on the sample clips
+     (2026-12-16) -- the baseball icon read as junk, a stray space mid-word --
+     with the real athlete's name swapped for a made-up one. */
+  const roster = [
+    { playerId: 'A', name: 'Nick Steinbacher' },
+    { playerId: 'B', name: 'Nick Steif' },
+    { playerId: 'C', name: 'Nick Steife' },
+    { playerId: 'D', name: 'Rick Steinbocher' },
+    { playerId: 'E', name: 'Jack Bacher' },
+    { playerId: 'F', name: 'Nick Smith' },
+    { playerId: 'G', name: 'Smith' },
+  ];
+  await test('TrackMan video: an exact name wins through the icon junk and a stray space', () => {
+    assertEqual(matchName('¢d Nick Steinbacher', roster).playerId, 'A', 'icon junk');
+    assertEqual(matchName('A | @d Nick Steinbacher', roster).how, 'exact', 'more junk');
+    assertEqual(matchName('0 Nick Ste Lnbacher', roster).how, 'close', 'a misread letter is only close');
+    assertEqual(matchName('@d Nick St einbacher', roster).how, 'exact', 'stray space');
+    assertEqual(matchName('hg) Nick Steife', roster).playerId, 'C', 'look-alike names are told apart');
+  });
+  await test('TrackMan video: a near miss must be clearly nearest one athlete', () => {
+    const m = matchName('Nick Steinbachr', roster);
+    assertEqual(m.how, 'close', 'one letter off');
+    assertEqual(m.playerId, 'A', 'nearest');
+    assertEqual(matchName('Nick Steifx', roster).how, 'ambiguous', 'as near Steif as Steife');
+    assertEqual(matchName('Nick Steix', roster).playerId, 'B', 'one letter from Steif, two from Steife');
+    assertEqual(matchName('Nick Stxixe', roster).how, 'none', 'short names allow only 1 letter off');
+    assertEqual(matchName('Smith', roster).how, 'none', 'one-word roster names are never matched');
+    assertEqual(matchName('', roster).how, 'none', 'nothing read');
+  });
+  await test('TrackMan video: the frames vote', () => {
+    assertEqual(decideAthlete(['¢d Nick Steinbacher', 'd Nice Sgeuzbarorvig'], roster).status, 'matched', 'one exact frame is enough');
+    assertEqual(decideAthlete(['Nick Steinbacher', 'Nick Steife'], roster).status, 'unknown', 'two athletes named exactly = a coach picks');
+    const c = decideAthlete(['Nick Steinbachr', 'Nick Ste Lnbacher'], roster);
+    assertEqual(c.status, 'check', 'only near misses = check');
+    assertEqual(c.playerId, 'A', 'suggested athlete');
+    assertEqual(decideAthlete(['SES )', ''], roster).status, 'unknown', 'nothing usable');
+    assertEqual(decideAthlete(['zzz Bob Jones'], roster).read, 'Zzz Bob Jones', 'what was read is shown tidied');
+    assertEqual(decideAthlete(['hg) Bob Jones', 'Bos Jomes Xx'], roster).read, 'Bob Jones', 'first frame, icon junk dropped');
+    assertEqual(decideAthlete(['Bos Jomes', '@d Bob Jones', 'Bob Jones'], roster).read, 'Bob Jones', 'the read most frames agree on');
+  });
+  await test('TrackMan video: pitch type, speed and title', () => {
+    assertEqual(readPitchType('PITCH | FASTBALL'), 'Fastball', 'fastball');
+    assertEqual(readPitchType('PITCH | CHANGEUP'), 'Changeup', 'changeup');
+    assertEqual(readPitchType('PITCH | CURVEBALI'), 'Curveball', 'one letter off');
+    assertEqual(readPitchType('PITCH | ---'), null, 'unreadable');
+    assertEqual(readSpeed('87.0'), '87.0', 'speed');
+    assertEqual(readSpeed('871.0'), null, 'impossible speed');
+    assertEqual(readSpeed('8.7'), null, 'too few digits');
+    assertEqual(majority(['86.7', '81.0', '86.7', null]), '86.7', 'majority');
+    assertEqual(videoTitle('Fastball', '87.0'), 'TrackMan · Fastball · 87.0 mph', 'title');
+    assertEqual(videoTitle(null, null), 'TrackMan Pitch', 'nothing read');
+    assertEqual(normRead('José  O’Neil!'), 'jose oneil', 'accents + apostrophes');
+  });
+  await test('TrackMan video: boxes stay inside the frame, ink is black on white', () => {
+    const b = pixelBox(NAME_BOX, 1146, 1280);
+    assert(b.x + b.w <= 1146 && b.y + b.h <= 1280, 'name box inside');
+    assert(pixelBox(SPEED_BOX, 10, 10).w >= 1 && pixelBox(PITCH_BOX, 1, 1).h >= 1, 'tiny frames');
+    const px = new Uint8ClampedArray([250, 250, 250, 255, 30, 140, 30, 128]);
+    inkRgba(px, { keep: 'light', level: 215 });
+    assertEqual(Array.from(px).join(','), '0,0,0,255,255,255,255,255', 'white letters -> ink, turf -> paper');
+  });
+  await test('TrackMan video: reading stops once the name is sure and two speeds agree', async () => {
+    let reads = 0;
+    const reader: FrameReader = {
+      has: async () => true,
+      read: async (_at, box) => {
+        reads++;
+        if (box === NAME_BOX) return '¢d Nick Steinbacher';
+        if (box === SPEED_BOX) return '87.0';
+        return 'PITCH | FASTBALL';
+      },
+    };
+    const r = await readVideo(reader, roster);
+    assertEqual(r.athlete.playerId, 'A', 'athlete');
+    assertEqual(r.title, 'TrackMan · Fastball · 87.0 mph', 'title');
+    assertEqual(r.nameReads.length, 2, 'two frames were enough');
+    assert(reads <= 10, `few reads (${reads})`);
+    const none = await readVideo({ has: async () => false, read: async () => '' }, roster);
+    assertEqual(none.athlete.status, 'unknown', 'no frames = unknown');
+  });
+  await test('TrackMan video: a name not on the roster shows the read the passes agree on', async () => {
+    /* Like the reads off a half-size export (2026-12-17): the first pass is rough. */
+    const passes = ['9d Nw Stbne', '© Nick Steinbacher', '@9d Nick Steinbacher', '() Nick Steinbacher', '«a 13: Nick Steinbacher = MN'];
+    let i = 0;
+    const reader: FrameReader = {
+      has: async () => true,
+      read: async (_at, box) => (box === NAME_BOX ? passes[i++ % passes.length] : ''),
+    };
+    const r = await readVideo(reader, roster.filter((x) => x.playerId !== 'A' && x.playerId !== 'D'));
+    assertEqual(r.athlete.status, 'unknown', 'not on the roster');
+    assertEqual(r.athlete.read, 'Nick Steinbacher', 'shown read');
+    assert(r.nameReads.every((x) => x !== '9d Nw Stbne'), 'the rough first try is not kept');
+  });
+  await test('TrackMan video: ffmpeg opens emailed files only as H.264/HEVC .mov/.mp4 from disk, one thread', () => {
+    const args = ffmpegInput('x.mov').join(' ');
+    assert(args.includes('-protocol_whitelist file'), 'disk only (no web addresses)');
+    assert(args.includes('-codec_whitelist h264,hevc'), 'H.264 / HEVC decoders only');
+    assert(args.includes('-f mov'), 'QuickTime / MP4 only');
+    assert(args.includes('-threads 1'), 'one thread (memory on the 512 MB server)');
+    assert(args.endsWith('-i x.mov'), 'the limits come before the file');
+  });
+  await test('TrackMan video: the ffmpeg download is pinned by SHA-256 for Linux and Windows', () => {
+    const s = readFileSync(path.join(__dirname, '../scripts/get-ffmpeg.js'), 'utf8');
+    assertEqual((s.match(/sha256: '[0-9a-f]{64}'/g) || []).length, 2, 'both builds pinned');
+    assert(/hash !== build\.sha256/.test(s), 'a mismatched download is refused');
+  });
+  await test('TrackMan video: the web app has the same reader', () => {
+    const api = readFileSync(path.join(__dirname, '../src/modules/integrations/trackman-video/trackman-video-read.ts'), 'utf8');
+    const web = readFileSync(path.join(__dirname, '../../web/src/lib/trackman-video-read.ts'), 'utf8');
+    assert(api.replace(/\r\n/g, '\n') === web.replace(/\r\n/g, '\n'), 'apps/web/src/lib/trackman-video-read.ts must match the API copy');
+  });
+}
+
 async function playerDataFormCopyTests() {
   /* The report editor re-opens Catching / Infield / Outfield from its saved
      form copy (content.*FormData) and rebuilds the assessment from it on
@@ -1748,6 +1871,7 @@ async function run() {
   await metricLimitsTests();
   await playerDataTests();
   await playerDataFormCopyTests();
+  await trackmanVideoTests();
 
   console.log('\n' + '='.repeat(60));
   for (const r of results) {

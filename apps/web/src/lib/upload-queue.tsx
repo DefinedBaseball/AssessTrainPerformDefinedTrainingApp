@@ -63,7 +63,9 @@ interface UploadQueueValue {
   jobs: UploadJob[];
   /** Jobs still in flight — what the "still uploading?" guards check. */
   activeCount: number;
-  enqueue: (jobs: NewUploadJob[]) => void;
+  /** Resolves false when nothing was added (empty, or the coach cancelled
+   *  the below-720p warning). Callers may ignore it. */
+  enqueue: (jobs: NewUploadJob[]) => Promise<boolean>;
   retry: (jobId: string) => void;
   dismiss: (jobId: string) => void;
   /** Jobs belonging to one report, for the placeholder cards. */
@@ -168,11 +170,11 @@ export function UploadQueueProvider({ children }: { children: React.ReactNode })
   useEffect(() => {
     if (queuedCount > 0) void pump();
   }, [queuedCount, pump]);
-  const enqueue = useCallback(async (incoming: NewUploadJob[]) => {
-    if (incoming.length === 0) return;
+  const enqueue = useCallback(async (incoming: NewUploadJob[]): Promise<boolean> => {
+    if (incoming.length === 0) return false;
     /* Warn before a clip below 720p goes up (lib/video-resolution.ts).
        Cancel = nothing from this pick is uploaded. */
-    if (!(await confirmVideoQuality(incoming.map(j => j.file)))) return;
+    if (!(await confirmVideoQuality(incoming.map(j => j.file)))) return false;
     setJobs(prev => [
       ...prev,
       ...incoming.map((j, i) => ({
@@ -182,6 +184,7 @@ export function UploadQueueProvider({ children }: { children: React.ReactNode })
         progress: 0,
       })),
     ]);
+    return true;
   }, []);
 
   const retry = useCallback((jobId: string) => {
@@ -242,7 +245,7 @@ export function useUploadQueue(): UploadQueueValue {
   return ctx ?? {
     jobs: [],
     activeCount: 0,
-    enqueue: () => {},
+    enqueue: async () => false,
     retry: () => {},
     dismiss: () => {},
     jobsForReport: () => [],

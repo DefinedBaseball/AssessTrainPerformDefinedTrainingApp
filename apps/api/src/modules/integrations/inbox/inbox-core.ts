@@ -55,12 +55,19 @@ export function displayName(v: unknown): string | null {
   return m ? m[1].trim() || null : null;
 }
 
-/** Files we read: PDFs (TrackMan Session Reports). CSVs are kept for later. */
-export function reportFileKind(filename: unknown, contentType: unknown): 'pdf' | 'csv' | null {
+/** IntegrationAthleteLink provider for "name on a TrackMan report = athlete". */
+export const TRACKMAN_EMAIL_PROVIDER = 'trackman-email';
+/** The report made for an athlete who has no Pitching report yet. */
+export const INBOX_REPORT_TITLE = 'TrackMan Session';
+
+/** Files we read: PDFs (TrackMan Session Reports) and TrackMan pitch videos.
+ *  CSVs are kept for later. */
+export function reportFileKind(filename: unknown, contentType: unknown): 'pdf' | 'csv' | 'video' | null {
   const name = typeof filename === 'string' ? filename.toLowerCase() : '';
   const type = typeof contentType === 'string' ? contentType.toLowerCase() : '';
   if (name.endsWith('.pdf') || type === 'application/pdf') return 'pdf';
   if (name.endsWith('.csv') || type === 'text/csv') return 'csv';
+  if (/\.(mov|mp4|m4v)$/.test(name) || type === 'video/quicktime' || type === 'video/mp4' || type === 'video/x-m4v') return 'video';
   return null;
 }
 

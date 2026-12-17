@@ -1,0 +1,126 @@
+/* ── /trackman-videos — bulk TrackMan pitch videos (Videos → TrackMan) ──
+   On the Coach Dashboard canvas (education .page + .coachDash), using
+   dashTheme .bubble / .field for surfaces; this module adds the layout.
+   Built for the iPad first: big targets, rows wrap on narrow screens. */
+
+.pad { padding: 16px 18px; }
+.pad + .pad { margin-top: 12px; }
+
+.introRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.intro { flex: 1 1 320px; min-width: 0; }
+.title { margin: 0 0 4px; font-size: 17px; font-weight: 800; }
+.muted { margin: 0; color: var(--text-muted); font-size: 13.5px; line-height: 1.45; }
+.pickers { display: flex; gap: 8px; flex-wrap: wrap; }
+.pickers :global(.btn) { min-height: 44px; padding-left: 18px; padding-right: 18px; }
+
+.note { margin: 10px 0 0; font-size: 13px; color: var(--text-muted); }
+.warn { margin: 10px 0 0; font-size: 13px; color: #b45309; }
+.errorBox {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+  font-size: 13px;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.bar :global(.btn) { min-height: 44px; }
+.counts { font-size: 13.5px; font-weight: 700; }
+.amber { color: #b45309; }
+.red { color: #dc2626; }
+.spacer { flex: 1; }
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  flex-wrap: wrap;
+}
+.thumb {
+  flex: 0 0 auto;
+  width: 58px;
+  height: 64px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(127, 127, 127, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumbBlank { color: var(--text-muted); font-size: 18px; }
+
+.main { flex: 1 1 220px; min-width: 0; display: grid; gap: 2px; }
+.line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vtitle { font-weight: 700; font-size: 14px; }
+.file { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail { font-size: 12.5px; }
+.warnSmall { font-size: 12px; color: #b45309; }
+
+.actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.actions :global(.btn) { min-height: 40px; white-space: nowrap; }
+.select { min-width: 200px; max-width: 260px; min-height: 40px; }
+.remove {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.remove:disabled { opacity: 0.4; cursor: default; }
+
+.chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.chipGreen { background: rgba(22, 163, 74, 0.18); color: #16a34a; }
+.chipAmber { background: rgba(234, 179, 8, 0.22); color: #b45309; }
+.chipRed { background: rgba(239, 68, 68, 0.18); color: #dc2626; }
+.chipBlue { background: rgba(59, 130, 246, 0.18); color: #2563eb; }
+.chipGrey { background: rgba(127, 127, 127, 0.2); color: var(--text-muted); }
+
+@media (max-width: 700px) {
+  .actions { flex: 1 1 100%; flex-wrap: wrap; margin-left: 0; }
+  .select { flex: 1; max-width: none; min-width: 0; }
+}
