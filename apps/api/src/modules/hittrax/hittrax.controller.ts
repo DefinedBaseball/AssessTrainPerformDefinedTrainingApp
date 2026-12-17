@@ -99,7 +99,7 @@ export class HitTraxController {
   }
 
   @Post(':id/save')
-  @ApiOperation({ summary: "Save each athlete's rows onto their most recent Hitting report (withData: false = videos only, no numbers; dataPlayers = only these athletes' numbers, the rest video only)" })
+  @ApiOperation({ summary: "Save each athlete's rows onto their most recent Hitting report (dataPlayers = Save w Data: these athletes' numbers; others with a swing in videoRows = Save w/o Data, video only)" })
   save(
     @Req() req: AuthenticatedRequest, @Param('id') id: string,
     @Body() dto: { rows?: { n: number; playerId: string | null }[]; withData?: boolean; videoRows?: number[]; dataPlayers?: string[] },

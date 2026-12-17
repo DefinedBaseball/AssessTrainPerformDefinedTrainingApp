@@ -39,11 +39,12 @@ export interface PitchInput {
   foul: boolean; marked: boolean; late: boolean; playerId: string | null; starred: boolean;
 }
 
-/** One athlete's part of a Save. `noData`: a video-only save (weighted
- *  balls, drills) -- no swing numbers were stored, so `uploadId` is null and
- *  `rows` is the swings in the athlete's video. `addedAt`: the numbers were
- *  added later from the Saved screen (`videoRows` = swings in the video
- *  saved before that). */
+/** One athlete's part of a Save. `noData`: a video-only save (Save w/o
+ *  Data: weighted balls, drills) -- no swing numbers were stored, so
+ *  `uploadId` is null and `rows` is the swings in the athlete's video.
+ *  `videoRows`: swings in the athlete's video when their numbers were saved
+ *  too (Save w Data), or -- with `addedAt`, the numbers added later from the
+ *  Saved screen -- the video saved before that. */
 export interface SavedAthlete {
   playerId: string; name: string; uploadId: string | null; reportId: string; reportCreated: boolean; rows: number; metrics: number;
   noData?: boolean;
@@ -346,15 +347,13 @@ export class HitTraxService {
    *  their most recent Hitting report (a new "HitTrax Session" report only
    *  when they have none). `rows` is the coach's final pick per CSV row.
    *
-   *  `withData: false` = videos only (weighted balls, drills): nothing is
-   *  added to any athlete's numbers. Each athlete with a swing in
-   *  `videoRows` (the swings in the videos) just gets the report their video
-   *  goes on -- the same one a data save would use; the rest get nothing
-   *  now. With data, `dataPlayers` (the athletes ticked for data; not sent =
-   *  everyone) limits whose numbers are added: an unticked athlete is saved
-   *  the same video-only way. Every row's athlete is kept either way
-   *  (`rowsByPlayer`), so the Saved screen can show the session and add the
-   *  numbers later. */
+   *  `dataPlayers` = the athletes ticked "Save w Data" (not sent = everyone):
+   *  their numbers are added. Anyone else with a swing in `videoRows` (the
+   *  swings in the videos) is "Save w/o Data": they just get the report their
+   *  video goes on -- the same one a data save would use. The rest get
+   *  nothing now. `withData: false` (older pages) = nobody's numbers. Every
+   *  row's athlete is kept either way (`rowsByPlayer`), so the Saved screen
+   *  can show the session and add the numbers later. */
   async save(id: string, userId: string, dto: { rows?: unknown; withData?: unknown; videoRows?: unknown; dataPlayers?: unknown }) {
     const picks = Array.isArray(dto?.rows) ? dto.rows : null;
     if (!picks) throw new BadRequestException('Nothing to save.');
@@ -365,8 +364,8 @@ export class HitTraxService {
       && (!Array.isArray(dto.dataPlayers) || dto.dataPlayers.length > 1000 || dto.dataPlayers.some((p) => typeof p !== 'string'))) {
       throw new BadRequestException('Bad athletes for data.');
     }
-    /* With data, the athletes ticked for it (none sent = everyone): the
-       rest are saved like "without Data" -- video only, numbers later. */
+    /* The athletes ticked Save w Data (none sent = everyone): the rest are
+       saved like Save w/o Data -- video only, numbers later. */
     const dataFor = withData && Array.isArray(dto.dataPlayers) ? new Set(dto.dataPlayers as string[]) : null;
     const numbersFor = (pid: string) => withData && (!dataFor || dataFor.has(pid));
     const cap = await this.find(id);
@@ -410,7 +409,7 @@ export class HitTraxService {
       }
       if (![...byPlayer].some(([pid, ns]) => numbersFor(pid) || [...ns].some((n) => inVideo.has(n)))) {
         throw new BadRequestException(withData
-          ? 'Tick at least one athlete for their swing numbers, or pick a swing for a video.'
+          ? 'Tick Save w Data or Save w/o Data for at least one athlete (Save w/o Data needs a swing in their video).'
           : 'Pick at least one swing for a video — saving without data saves only videos.');
       }
       await this.checkPlayers([...byPlayer.keys()]);
@@ -431,7 +430,8 @@ export class HitTraxService {
           continue;
         }
         const got = await this.saveNumbers(id, parsed, cap.tzOffsetMin, tz, playerId, ns, userId, null);
-        done.push({ playerId, name: names[playerId] || '', ...got });
+        const vid = rows.filter((r) => inVideo.has(r.n)).length;
+        done.push({ playerId, name: names[playerId] || '', ...got, ...(vid ? { videoRows: vid } : {}) });
         await this.prisma.hitTraxCapture.update({ where: { id }, data: { result: write() } });
       }
       await this.prisma.hitTraxCapture.update({

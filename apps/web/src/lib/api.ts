@@ -3808,11 +3808,12 @@ export interface HitTraxPitch {
 
 export interface HitTraxSavedAthlete {
   playerId: string; name: string; uploadId: string | null; reportId: string; reportCreated: boolean; rows: number; metrics: number;
-  /** Saved "without Data": only the video went on the report, no swing numbers. */
+  /** Saved "w/o Data": only the video went on the report, no swing numbers. */
   noData?: boolean;
-  /** The numbers were added later from the Saved screen ... */
+  /** The numbers were added later from the Saved screen. */
   addedAt?: string;
-  /** ... after a video-only save of this many swings. */
+  /** Swings in their video, saved with their numbers (Save w Data) -- or,
+   *  with `addedAt`, in the video-only save before the numbers were added. */
   videoRows?: number;
 }
 
@@ -3931,15 +3932,14 @@ export function getHitTraxReview(id: string) {
 }
 
 /** `rows` = every row's athlete (kept, so the saved session can be viewed
-    later). `withData: false` = videos only: the swings' numbers are not
-    added to anyone's stats; `videoRows` = the swings in the videos. */
+    later). `dataPlayers` = the athletes ticked Save w Data (their numbers
+    are added); `videoRows` = the swings in the videos (how a Save w/o Data
+    athlete is saved). `withData: false` = nobody's numbers. */
 export function saveHitTraxCapture(
   id: string, rows: { n: number; playerId: string | null }[],
   opts: { withData?: boolean; videoRows?: number[]; dataPlayers?: string[] } = {},
 ) {
   const withData = opts.withData !== false;
-  /* videoRows = the swings in the videos (how a video-only athlete is
-     saved); dataPlayers = with data, the athletes ticked for numbers. */
   return request<{ ok: true; saved: HitTraxSavedAthlete[] }>(`/hittrax/captures/${id}/save`, {
     method: 'POST',
     body: JSON.stringify({

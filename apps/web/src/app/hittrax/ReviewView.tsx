@@ -1,21 +1,27 @@
 'use client';
 
 /* After Finish: add the HitTrax session CSV, check which athlete each row
-   goes to, and Save — each athlete's rows go onto their most recent Hitting
-   report as their own session. Also shows a saved capture: who got what,
-   every CSV row with the athlete it was saved to, and "Add the numbers" for
-   an athlete saved video-only (or left out for having no video). */
+   goes to, tick each athlete's Save w Data / Save w/o Data box (click their
+   name to choose the swings in their video), and Save — numbers go onto
+   their most recent Hitting report as their own session. Also shows a saved
+   capture: who got what, every CSV row with the athlete it was saved to,
+   and "Add the numbers" for an athlete saved video-only (or not saved). */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import * as api from '@/lib/api';
-import type { HitTraxCapture, HitTraxReview, HitTraxReviewRow, HitTraxSavedAthlete, Player } from '@/lib/api';
+import type { HitTraxCapture, HitTraxReview, HitTraxSavedAthlete, Player } from '@/lib/api';
 import { VIDEO_ATTACHED_EVENT, useUploadQueue, type NewUploadJob } from '@/lib/upload-queue';
 import theme from '../dashTheme.module.css';
 import { playerName } from './AthletePicker';
 import {
-  SaveChoiceDialog, SwingClipPlayer, SwingPicker, SwingVideosPanel, buildReel, reelRows, reelTitle, skippedNote, starredAdded, useSwingVideos,
+  AthleteSwings, SwingClipPlayer, SwingVideosPanel, buildReel, reelTitle, skippedNote, useSwingVideos, type FolderState,
 } from './SwingVideos';
+import {
+  NO_CHOICES, REEL_SIZE, forCsv, hasChoices, planSave, readChoices, saveRequest, setOrder, setSwings, tickAll, tickMode, toggleSwing,
+  type AthletePlan, type SaveChoices,
+} from '@/lib/hittrax/save-plan';
+import type { ClipHandle } from '@/lib/hittrax/video-folder';
 import { ConfirmDialog, StarIcon, fmtTime, fmtWhen } from './ui';
 import styles from './hittrax.module.css';
 
@@ -28,6 +34,17 @@ const HOW_LABEL: Record<string, string> = {
 
 const fmt1 = (v: number | null) => (v == null ? '—' : v.toFixed(1));
 const fmt0 = (v: number | null) => (v == null ? '—' : String(Math.round(v)));
+const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
+const NO_CLIPS = new Map<number, ClipHandle>();
+
+/** Why no swing can go in a video right now. */
+const videoWhy = (s: FolderState) =>
+  s === 'scanning' || s === 'loading' ? 'Still looking for this session’s swing videos.'
+  : s === 'allow' ? <>Swing videos are off until you press <strong>Allow</strong> under Swing videos.</>
+  : s === 'none' ? <>No video folder is chosen — choose it under <strong>Swing videos</strong>.</>
+  : s === 'ready' ? 'No swing videos were found for this session.'
+  : s === 'unsupported' ? 'Swing videos need Chrome on the HitTrax PC.'
+  : 'Swing videos aren’t available right now.';
 
 export function ReviewView({
   capture, onChange, onClose,
@@ -53,34 +70,39 @@ export function ReviewView({
   const [show, setShow] = useState('all');
   const [confirmAdd, setConfirmAdd] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
-  /* Athletes unticked under "Data": with a data save their swing numbers
-     stay off their stats (video only) -- added later from the saved session.
-     Kept on this computer per capture until it's saved, so going back to
-     All captures (or a reload) doesn't quietly tick everyone again. */
-  const tickKey = `hittrax-nodata:${id}`;
-  const [noData, setNoData] = useState<Set<string>>(() => {
+  /* Each athlete's Save w Data / Save w/o Data box and the swings in their
+     video (save-plan.ts). Kept on this computer per capture until it's
+     saved, so going back to All captures (or a reload) doesn't quietly undo
+     them. `oldKey`: the single "Data" tick from before these two boxes.
+     Picked swings are CSV row numbers, so they only count for the CSV they
+     were picked on (`csvStamp`; a new CSV drops them). */
+  const choiceKey = `hittrax-save:${id}`;
+  const oldKey = `hittrax-nodata:${id}`;
+  const csvStamp = capture.csvAt ?? '';
+  const [choices, setChoices] = useState<SaveChoices>(() => {
     try {
-      const v: unknown = JSON.parse(localStorage.getItem(tickKey) || '[]');
-      return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+      return forCsv(readChoices(JSON.parse(localStorage.getItem(choiceKey) || 'null'), JSON.parse(localStorage.getItem(oldKey) || 'null')), csvStamp);
     } catch {
-      return new Set();
+      return forCsv(NO_CHOICES, csvStamp);
     }
   });
+  useEffect(() => { setChoices((c) => forCsv(c, csvStamp)); }, [csvStamp]);
 
   const saved = capture.status === 'SAVED';
   useEffect(() => {
     try {
-      if (saved || !noData.size) localStorage.removeItem(tickKey);
-      else localStorage.setItem(tickKey, JSON.stringify([...noData]));
-    } catch { /* storage off: the ticks just aren't remembered */ }
-  }, [noData, saved, tickKey]);
+      localStorage.removeItem(oldKey);
+      if (saved || !hasChoices(choices)) localStorage.removeItem(choiceKey);
+      else localStorage.setItem(choiceKey, JSON.stringify(choices));
+    } catch { /* storage off: the choices just aren't remembered */ }
+  }, [choices, saved, choiceKey, oldKey]);
   const priorSaved = capture.result?.saved ?? [];
 
   /* HitTrax's own swing clips (read-only from its folder) + each athlete's swing video. */
   const videos = useSwingVideos(review?.rows ?? null, capture.tzOffsetMin, !saved);
   const [playing, setPlaying] = useState<number | null>(null);
-  /* The Select Save picker: open with data, open video-only ("without Data"), or closed. */
-  const [picking, setPicking] = useState<'data' | 'videoOnly' | null>(null);
+  /* The athlete whose swings are open (clicked their name). */
+  const [openAthlete, setOpenAthlete] = useState<string | null>(null);
   const [reelNote, setReelNote] = useState<string | null>(null);
   const { enqueue, jobs: uploadJobs, retry: retryUpload } = useUploadQueue();
   /* Reels sent from this page (player → title) and the ones that landed. The
@@ -141,7 +163,10 @@ export function ReviewView({
     setError(null);
     setUploading(true);
     try {
-      applyReview(await api.uploadHitTraxCsv(id, file));
+      const r = await api.uploadHitTraxCsv(id, file);
+      applyReview(r);
+      // A different CSV: the picked swings' row numbers mean other swings now.
+      setChoices((c) => ({ ...c, videos: {} }));
       onChange(await api.getHitTraxCapture(id));
     } catch (e) {
       setError((e as Error).message || 'Couldn’t read that CSV.');
@@ -164,7 +189,7 @@ export function ReviewView({
     setError(null);
     try {
       await api.discardHitTraxCapture(id);
-      try { localStorage.removeItem(tickKey); } catch { /* storage off */ }
+      try { localStorage.removeItem(choiceKey); localStorage.removeItem(oldKey); } catch { /* storage off */ }
       onClose();
     } catch (e) {
       setError((e as Error).message || 'Couldn’t discard the capture.');
@@ -193,46 +218,46 @@ export function ReviewView({
     return [...m.entries()].sort((a, b) => a[1].from - b[1].from);
   }, [review, picks]);
   const unassigned = review ? review.rows.filter((r) => !picks[r.n]).length : 0;
-  const dataIds = totals.map(([pid]) => pid).filter((pid) => !noData.has(pid));
-  const allData = dataIds.length === totals.length;
-  const tickData = (pid: string) => setNoData((s) => {
-    const next = new Set(s);
-    if (next.has(pid)) next.delete(pid); else next.add(pid);
-    return next;
-  });
 
-  /* Quick Save: each athlete's top 5 exit velo with the current picks, plus
-     any swing starred in the live list. Athletes saved by an earlier Save
-     that stopped part-way are left out — their video was made then, and
-     save() never makes one twice. `quickTop` = the top 5 alone (titles). */
-  const savedBefore = capture.result?.saved;
-  const [quickPlan, quickTop] = useMemo(() => {
-    const plans = [true, false].map((withStars) => {
-      const m = review && hasVideo ? reelRows(review.rows, picks, videos.clips, withStars) : new Map<string, HitTraxReviewRow[]>();
-      for (const s of savedBefore ?? []) m.delete(s.playerId);
-      return m;
-    });
-    return [plans[0], plans[1]] as const;
-  }, [review, hasVideo, picks, videos.clips, savedBefore]);
+  /* What Save does for each athlete, from their boxes and video swings.
+     Athletes saved by an earlier Save that stopped part-way are 'done' --
+     save() never saves anyone (or makes their video) twice. */
+  const clips = hasVideo ? videos.clips : NO_CLIPS;
+  const doneIds = useMemo(() => new Set((capture.result?.saved ?? []).map((s) => s.playerId)), [capture.result]);
+  const plan = useMemo(
+    () => (review ? planSave(review.rows, picks, clips, choices, doneIds) : []),
+    [review, picks, clips, choices, doneIds],
+  );
+  const planBy = useMemo(() => new Map(plan.map((p) => [p.playerId, p])), [plan]);
+  /* An athlete saved by an earlier Save that stopped part-way shows what
+     that Save did (its box; no swing ticks -- their video was made then),
+     not today's defaults. */
+  const asSaved = (p: AthletePlan): AthletePlan => {
+    if (p.outcome !== 'done') return p;
+    const s = priorSaved.find((x) => x.playerId === p.playerId);
+    return { ...p, mode: s?.uploadId ? 'data' : 'video', video: [] };
+  };
+  const request = useMemo(() => saveRequest(plan), [plan]);
+  /* The athletes whose boxes can still change (header ticks). */
+  const open = plan.filter((p) => p.outcome !== 'done').map((p) => p.playerId);
+  const allIn = (m: 'data' | 'video') => open.length > 0 && open.every((pid) => planBy.get(pid)?.mode === m);
 
-  /* Build the reels for athletes this Save just saved and hand them to the
+  /* Build the videos for athletes this Save just saved and hand them to the
      background upload queue (it attaches each to the athlete's report). */
-  const queueReels = async (athletes: HitTraxSavedAthlete[], plan: Map<string, HitTraxReviewRow[]>, picked: boolean) => {
+  const queueReels = async (athletes: HitTraxSavedAthlete[], reels: Map<string, AthletePlan>) => {
     const out: NewUploadJob[] = [];
     const notes: string[] = [];
     for (const s of athletes) {
-      const list = plan.get(s.playerId);
-      if (!list?.length) continue;
+      const p = reels.get(s.playerId);
+      if (!p?.video.length) continue;
       const who = s.name || names[s.playerId] || 'Athlete';
-      /* "HitTrax Top 5" only when it is just the top 5; starred swings on
-         top make it "HitTrax 6 Swings". */
-      const top = quickTop.get(s.playerId) ?? [];
-      const asPicked = picked || list.some((r) => !top.includes(r));
       try {
-        const built = await buildReel(list, videos.clips, (k) => reelTitle(k, capture.startedAt, asPicked));
+        /* "HitTrax Top 5" only when it is just the top 5; starred or picked
+           swings make it "HitTrax 6 Swings". */
+        const built = await buildReel(p.video, videos.clips, (k) => reelTitle(k, capture.startedAt, !p.isTop));
         /* Which swings the video holds, in order (Data -> Player Data lists
            it beside each one, starting at that swing). */
-        const rows = list.filter((r) => !built.skipped.includes(r.n)).map((r) => r.n);
+        const rows = p.video.filter((r) => !built.skipped.includes(r.n)).map((r) => r.n);
         out.push({
           file: built.file, playerId: s.playerId, title: built.title, category: 'HITTING', section: 'swing', reportId: s.reportId,
           hittrax: { captureId: capture.id, rows, starts: built.starts },
@@ -249,49 +274,41 @@ export function ReviewView({
     setReelNote(notes.length ? `Video notes — ${notes.join(' · ')}.` : null);
   };
 
-  /* Save the rows, then build + upload each athlete's video from `plan`
-     (Quick Save = top 5, Select Save = the coach's picks, empty = no videos).
-     `withData` false ("without Data", e.g. weighted balls): only the videos
-     are saved -- the server is told which swings are in them, and an
-     athlete with no video gets nothing. With data, only athletes ticked
-     under Data get their numbers -- the rest are saved that same video-only
-     way. Every row's athlete is sent either way: the server keeps it so the
-     session can be looked at (and the numbers added) later. */
-  const save = async (plan: Map<string, HitTraxReviewRow[]>, picked = false, withData = true) => {
+  /* Save the rows, then build + upload each athlete's video. Save w Data:
+     their numbers go on their stats (plus their video). Save w/o Data: the
+     server is told which swings are in their video and saves just that.
+     Neither: nothing now. Every row's athlete is sent either way: the server
+     keeps it so the session can be looked at (and the numbers added) later. */
+  const save = async () => {
     if (!review) return;
-    const inVideo = new Map<number, string>();
-    for (const [pid, list] of plan) for (const r of list) inVideo.set(r.n, pid);
-    if (!withData && !inVideo.size) {
-      setError('Pick at least one swing for a video — saving without data saves only videos.');
+    const { athletes, dataPlayers, videoRows } = request;
+    if (!athletes.length) {
+      setError('Tick Save w Data or Save w/o Data for at least one athlete (Save w/o Data needs a swing in their video).');
+      setConfirm(null);
       return;
     }
-    if (withData && !dataIds.length && !inVideo.size) {
-      setError('Tick at least one athlete under Data, or pick a swing for a video.');
-      return;
-    }
+    const reels = new Map(athletes.filter((p) => p.video.length).map((p) => [p.playerId, p]));
     setWorking(true);
     setError(null);
     /* Athletes saved before this Save, plus any whose video this Save has
        already queued — never queue an athlete's video twice. */
     const done = new Set(priorSaved.map((s) => s.playerId));
-    const queue = async (athletes: HitTraxSavedAthlete[]) => {
-      const fresh = athletes.filter((s) => !done.has(s.playerId));
+    const queue = async (list: HitTraxSavedAthlete[]) => {
+      const fresh = list.filter((s) => !done.has(s.playerId));
       fresh.forEach((s) => done.add(s.playerId));
-      if (fresh.length) await queueReels(fresh, plan, picked);
+      if (fresh.length) await queueReels(fresh, reels);
     };
     try {
       const rows = review.rows.map((r) => ({ n: r.n, playerId: picks[r.n] ?? null }));
-      const res = await api.saveHitTraxCapture(id, rows, {
-        withData, videoRows: [...inVideo.keys()], ...(withData ? { dataPlayers: dataIds } : {}),
-      });
+      const res = await api.saveHitTraxCapture(id, rows, { withData: true, videoRows, dataPlayers });
       await queue(res.saved);
       onChange(await api.getHitTraxCapture(id));
-      /* A server from before Data ticks (mid-update) ignores them: say so,
-         rather than leave unticked athletes' numbers on their stats unseen. */
+      /* A server from before per-athlete data (mid-update) adds everyone's
+         numbers: say so, rather than leave them on their stats unseen. */
       const before = new Set(priorSaved.map((s) => s.playerId));
-      const wrong = withData ? res.saved.filter((s) => s.uploadId && noData.has(s.playerId) && !before.has(s.playerId)) : [];
+      const wrong = res.saved.filter((s) => s.uploadId && !dataPlayers.includes(s.playerId) && !before.has(s.playerId));
       if (wrong.length) {
-        setError(`${wrong.map((s) => s.name || names[s.playerId] || 'Athlete').join(', ')}: swing numbers were added even though Data was unticked (the server was being updated). Delete them in Data → Player Data if they shouldn’t count.`);
+        setError(`${wrong.map((s) => s.name || names[s.playerId] || 'Athlete').join(', ')}: swing numbers were added even though Save w Data wasn’t ticked (the server was being updated). Delete them in Data → Player Data if they shouldn’t count.`);
       }
     } catch (e) {
       setError((e as Error).message || 'Saving failed.');
@@ -305,7 +322,6 @@ export function ReviewView({
     } finally {
       setWorking(false);
       setConfirm(null);
-      setPicking(null);
     }
   };
 
@@ -364,7 +380,6 @@ export function ReviewView({
       return show === 'all' || (show === '__nobody' ? !pid : pid === show);
     });
     const nm = (pid: string) => names[pid] || entryOf(pid)?.name || 'Athlete';
-    const plural = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
     return (
       <div className={theme.stack}>
         <div className={`${theme.bubble} ${styles.pad}`}>
@@ -614,11 +629,11 @@ export function ReviewView({
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={working || totals.length === 0 || capture.status === 'SAVING' || (!hasVideo && dataIds.length === 0)}
-                title={!hasVideo && totals.length > 0 && dataIds.length === 0 ? 'Tick an athlete under Data — with no swing videos, only numbers can be saved' : undefined}
+                disabled={working || request.athletes.length === 0 || capture.status === 'SAVING'}
+                title={request.athletes.length === 0 && totals.length > 0 ? 'Tick Save w Data or Save w/o Data for an athlete (Save w/o Data needs a swing in their video)' : undefined}
                 onClick={() => setConfirm('save')}
               >
-                Save to {totals.length} athlete{totals.length === 1 ? '' : 's'}
+                {request.athletes.length ? `Save to ${plural(request.athletes.length, 'athlete')}` : 'Save'}
               </button>
             </div>
             <p className={`${styles.small} ${styles.muted}`} style={{ marginTop: 0 }}>
@@ -638,15 +653,28 @@ export function ReviewView({
                 <table className={`${styles.table} ${styles.summaryTable}`}>
                   <thead>
                     <tr>
-                      <th className={styles.check} title="Ticked: their swing numbers go on their stats. Unticked: video only.">
+                      <th className={styles.saveCol} title="Their swing numbers go on their stats, plus their video.">
                         <label className={styles.dataHead}>
                           <input
                             type="checkbox"
-                            checked={allData}
-                            onChange={() => setNoData(allData ? new Set(totals.map(([pid]) => pid)) : new Set())}
-                            aria-label="Swing numbers for every athlete"
+                            checked={allIn('data')}
+                            disabled={open.length === 0}
+                            onChange={() => setChoices((c) => tickAll(c, open, 'data'))}
+                            aria-label="Save every athlete with data"
                           />
-                          Data
+                          Save w Data
+                        </label>
+                      </th>
+                      <th className={styles.saveCol} title="Only their video is saved — no swing numbers (weighted balls, drills).">
+                        <label className={styles.dataHead}>
+                          <input
+                            type="checkbox"
+                            checked={allIn('video')}
+                            disabled={open.length === 0}
+                            onChange={() => setChoices((c) => tickAll(c, open, 'video'))}
+                            aria-label="Save every athlete without data (video only)"
+                          />
+                          Save w/o Data
                         </label>
                       </th>
                       <th>Athlete</th>
@@ -656,51 +684,77 @@ export function ReviewView({
                       <th className={styles.num}>Tee</th>
                       <th>Time</th>
                       <th className={styles.num}>To check</th>
-                      {hasVideo && <th className={styles.num}>Top 5</th>}
+                      {hasVideo && <th>Video</th>}
                     </tr>
                   </thead>
                   <tbody>
-                    {totals.map(([pid, t]) => (
-                      <tr key={pid} className={noData.has(pid) ? styles.rowNoData : ''}>
-                        <td className={styles.check}>
-                          <input
-                            type="checkbox"
-                            checked={!noData.has(pid)}
-                            onChange={() => tickData(pid)}
-                            aria-label={`Swing numbers for ${names[pid] || 'Athlete'}`}
-                          />
-                        </td>
-                        <td>
-                          {names[pid] || 'Athlete'}
-                          {noData.has(pid) && <span className={styles.noDataTag}> · no data</span>}
-                        </td>
-                        <td className={styles.num}>{t.rows}</td>
-                        <td className={styles.num}>{t.inPlay}</td>
-                        <td className={styles.num}>{t.noContact}</td>
-                        <td className={styles.num}>{t.tee}</td>
-                        <td>{fmtTime(t.from)} – {fmtTime(t.to)}</td>
-                        <td className={styles.num}>{t.warn || ''}</td>
-                        {hasVideo && (
-                          <td className={styles.num}>{(() => {
-                            const k = quickPlan.get(pid)?.length ?? 0;
-                            const stars = k - (quickTop.get(pid)?.length ?? 0);
-                            return k ? `${k} swing${k === 1 ? '' : 's'}${stars ? ` (+${stars} ★)` : ''}` : '—';
-                          })()}</td>
-                        )}
-                      </tr>
-                    ))}
+                    {totals.map(([pid, t]) => {
+                      const planned = planBy.get(pid);
+                      if (!planned) return null;
+                      const p = asSaved(planned);
+                      const nm = names[pid] || 'Athlete';
+                      const done = p.outcome === 'done';
+                      const k = p.video.length;
+                      return (
+                        <tr key={pid} className={p.outcome === 'none' || p.outcome === 'noVideo' ? styles.rowNoData : ''}>
+                          <td className={styles.saveCol}>
+                            <input
+                              type="checkbox"
+                              checked={p.mode === 'data'}
+                              disabled={done}
+                              onChange={() => setChoices((c) => tickMode(c, pid, 'data'))}
+                              aria-label={`Save ${nm} with data`}
+                            />
+                          </td>
+                          <td className={styles.saveCol}>
+                            <input
+                              type="checkbox"
+                              checked={p.mode === 'video'}
+                              disabled={done}
+                              onChange={() => setChoices((c) => tickMode(c, pid, 'video'))}
+                              aria-label={`Save ${nm} without data (video only)`}
+                            />
+                          </td>
+                          <td>
+                            <button type="button" className={styles.nameBtn} onClick={() => setOpenAthlete(pid)} title="See all their swings and choose the ones in their video">
+                              {nm}
+                            </button>
+                            {done ? <span className={styles.muted}> · saved</span>
+                              : p.outcome === 'video' ? <span className={styles.noDataTag}> · video only</span>
+                              : p.outcome === 'noVideo' ? <span className={styles.noDataTag}> · {hasVideo ? 'no video picked' : 'no swing videos'} — not saved</span>
+                              : p.outcome === 'none' ? <span className={styles.noDataTag}> · not saved</span>
+                              : null}
+                          </td>
+                          <td className={styles.num}>{t.rows}</td>
+                          <td className={styles.num}>{t.inPlay}</td>
+                          <td className={styles.num}>{t.noContact}</td>
+                          <td className={styles.num}>{t.tee}</td>
+                          <td>{fmtTime(t.from)} – {fmtTime(t.to)}</td>
+                          <td className={styles.num}>{t.warn || ''}</td>
+                          {hasVideo && (
+                            <td>
+                              <button type="button" className={styles.cellBtn} onClick={() => setOpenAthlete(pid)} title="Choose the swings in their video">
+                                {done ? 'Saved'
+                                  : !k ? (p.rows.some((r) => clips.has(r.n)) ? 'No video' : 'No clips')
+                                  : p.isTop ? `Top ${k}`
+                                  : p.isDefault ? `Top ${k - p.stars} + ${p.stars} ★`
+                                  : `${plural(k, 'swing')} (picked)`}
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
             {totals.length > 0 && (
               <div className={`${styles.small} ${styles.muted}`} style={{ marginTop: 10 }}>
-                {allData
-                  ? <>Untick an athlete under <strong>Data</strong> to keep their swing numbers off their stats (weighted balls, drills) — they still get their video.</>
-                  : <>
-                      <strong className={styles.noDataTag}>{dataIds.length === 0 ? 'No athlete is ticked for data' : `${totals.length - dataIds.length} athlete${totals.length - dataIds.length === 1 ? ' has' : 's have'} no data`}</strong>
-                      {' '}— no swing numbers go on their stats, only their video (if they have one). You can add their numbers later from the saved session.
-                    </>}
+                <strong>Save w Data</strong>: their swing numbers go on their stats, plus their video.{' '}
+                <strong>Save w/o Data</strong>: just their video, no numbers (weighted balls, drills).{' '}
+                Neither: not saved now — numbers left off can be added later from the saved session.{' '}
+                Click an athlete&apos;s name to see all their swings{hasVideo ? <> and choose the ones in their video (it starts with their top {REEL_SIZE} exit velo plus any starred ★)</> : ''}.
               </div>
             )}
             {unassigned > 0 && (
@@ -816,75 +870,49 @@ export function ReviewView({
       )}
 
       {confirm === 'save' && review && (() => {
-        const title = `Save to ${totals.length} athlete${totals.length === 1 ? '' : 's'}?`;
-        const list = (ts: typeof totals) => ts.map(([pid, t]) => `${names[pid] || 'Athlete'} (${t.rows})`).join(', ');
-        const videoOnly = totals.filter(([pid]) => noData.has(pid));
-        /* Some unticked under Data: say who gets numbers and who doesn't. */
-        const who = allData ? <>{list(totals)}.<br /></> : (
-          <>
-            Swing numbers for: {dataIds.length ? list(totals.filter(([pid]) => !noData.has(pid))) : 'nobody'}.<br />
-            <strong className={styles.noDataTag}>No data</strong>{hasVideo ? ' (video only)' : ''}: {list(videoOnly)}.<br />
-          </>
-        );
-        const skipped = unassigned > 0 ? ` ${unassigned} row${unassigned === 1 ? '' : 's'} with no athlete won’t be saved.` : '';
-        /* No videos to save (folder not chosen / not allowed / none matched):
-           this box can only save the swing numbers, so say so -- a coach
-           saving weighted-ball swings must not add them by accident. */
-        const noVideosWhy =
-          videos.state === 'scanning' ? 'Still looking for the swing videos — wait a moment and the video choices appear (including saving videos only, without data).'
-          : videos.state === 'allow' ? <>Swing videos are off until you press <strong>Allow</strong> under Swing videos. Allow them first to save videos only (without data).</>
-          : videos.state === 'none' ? <>No video folder is chosen. To save videos only (without data), press <strong>Cancel</strong> and choose the video folder under Swing videos first.</>
-          : videos.state === 'ready' ? 'No swing videos were found for these swings, so only the swing numbers can be saved.'
-          : 'Swing videos aren’t available here, so only the swing numbers can be saved.';
-        return hasVideo ? (
-          <SaveChoiceDialog
-            title={title}
-            text={allData
-              ? <>{who}With data, each athlete&apos;s rows go onto their most recent Hitting report as their own session. Without data, only their video goes there.{skipped}</>
-              : <>{who}With data, the ticked athletes&apos; rows go onto their most recent Hitting report as their own session; the no-data athletes get just their video. Without data, nobody&apos;s numbers are added.{skipped}</>}
-            quickCount={quickPlan.size}
-            dataCount={dataIds.length}
-            athleteCount={totals.length}
-            starredCount={starredAdded(quickPlan, quickTop)}
-            busy={working}
-            onQuick={() => void save(quickPlan)}
-            onSelect={() => { setConfirm(null); setPicking('data'); }}
-            onQuickNoData={() => void save(quickPlan, false, false)}
-            onSelectNoData={() => { setConfirm(null); setPicking('videoOnly'); }}
-            onNone={() => void save(new Map())}
-            onCancel={() => setConfirm(null)}
-          />
-        ) : (
+        const nm = (p: AthletePlan) => names[p.playerId] || 'Athlete';
+        const vid = (p: AthletePlan) => (p.video.length ? `video of ${plural(p.video.length, 'swing')}` : 'no video');
+        const list = (ps: AthletePlan[], what: (p: AthletePlan) => string) => ps.map((p) => `${nm(p)} (${what(p)})`).join(', ');
+        const withData = plan.filter((p) => p.outcome === 'data');
+        const videoOnly = plan.filter((p) => p.outcome === 'video');
+        const notSaved = plan.filter((p) => p.outcome === 'none' || p.outcome === 'noVideo');
+        const reels = request.athletes.filter((p) => p.video.length).length;
+        const skipped = unassigned > 0 ? ` ${plural(unassigned, 'row')} with no athlete won’t be saved.` : '';
+        return (
           <ConfirmDialog
-            title={title}
+            title={`Save to ${plural(request.athletes.length, 'athlete')}?`}
             text={(
               <>
-                {who}
-                This saves the <strong>swing numbers</strong> — each {allData ? '' : 'ticked '}athlete&apos;s rows go onto their most recent Hitting report as their own session.
-                {!allData && ' The no-data athletes aren’t saved now — their rows stay in the saved session, so their numbers can be added later.'}{skipped}
-                <br /><br />{noVideosWhy}
+                {withData.length > 0 && <><strong>Save w Data:</strong> {list(withData, (p) => `${plural(p.rows.length, 'swing')} · ${vid(p)}`)}.<br /></>}
+                {videoOnly.length > 0 && <><strong className={styles.noDataTag}>Save w/o Data:</strong> {list(videoOnly, vid)}.<br /></>}
+                {notSaved.length > 0 && <><strong>Not saved:</strong> {list(notSaved, (p) => (p.outcome === 'noVideo' ? `w/o Data, ${hasVideo ? 'no video picked' : 'no swing videos'}` : 'no box ticked'))}.<br /></>}
+                <br />
+                Each athlete&apos;s numbers and video go onto their most recent Hitting report (the numbers as their own session).
+                Numbers left off stay in the saved session, so they can be added later.{skipped}
+                {reels > 0 && ' The videos upload in the background — keep this tab open until they finish.'}
+                {!hasVideo && <><br /><br />{videoWhy(videos.state)} This Save makes no videos.</>}
               </>
             )}
-            confirm="Save swing numbers"
+            confirm="Save"
             busy={working}
-            onConfirm={() => void save(new Map())}
+            onConfirm={() => void save()}
             onCancel={() => setConfirm(null)}
           />
         );
       })()}
-      {picking && review && (
-        <SwingPicker
-          rows={review.rows}
-          picks={picks}
-          clips={videos.clips}
-          athletes={totals.map(([pid]) => pid).filter((pid) => !priorSaved.some((s) => s.playerId === pid))}
-          videoOnly={noData}
-          nameFor={(pid) => names[pid] || 'Athlete'}
+      {openAthlete && review && planBy.get(openAthlete) && (
+        <AthleteSwings
+          name={names[openAthlete] || 'Athlete'}
+          plan={asSaved(planBy.get(openAthlete)!)}
+          clips={clips}
+          videoNote={hasVideo ? null : videoWhy(videos.state)}
           startedAt={capture.startedAt}
-          busy={working}
-          withData={picking === 'data'}
-          onBack={() => { setPicking(null); setConfirm('save'); }}
-          onSave={(plan) => void save(plan, true, picking === 'data')}
+          locked={doneIds.has(openAthlete)}
+          onTick={(m) => setChoices((c) => tickMode(c, openAthlete, m))}
+          onToggle={(n) => setChoices((c) => toggleSwing(c, openAthlete, n, planBy.get(openAthlete)!.video.map((r) => r.n)))}
+          onSet={(ns) => setChoices((c) => setSwings(c, openAthlete, ns))}
+          onOrder={(o) => setChoices((c) => setOrder(c, openAthlete, o))}
+          onClose={() => setOpenAthlete(null)}
         />
       )}
       {confirm === 'discard' && (

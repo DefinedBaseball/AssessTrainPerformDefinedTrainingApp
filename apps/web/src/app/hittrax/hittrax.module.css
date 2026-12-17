@@ -558,52 +558,43 @@
 .reelState { font-size: 12px; color: var(--text-muted); }
 .reelFailed { color: #e5484d; }
 
-/* Save choices */
-.choiceList { display: flex; flex-direction: column; gap: 8px; margin: 0 0 16px; }
-.choiceBtn {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(127, 127, 127, 0.35);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.choiceBtn:hover:not(:disabled) { border-color: rgba(46, 184, 114, 0.7); background: rgba(46, 184, 114, 0.07); }
-.choiceBtn:disabled { opacity: 0.5; cursor: default; }
-.choiceMain { border-color: rgba(46, 184, 114, 0.6); }
-.choiceTitle { font-size: 15px; font-weight: 800; }
-.choiceSub { font-size: 12.5px; opacity: 0.75; }
-
-/* Save choices in two groups (with data / videos only) */
-.choiceDialog { width: min(640px, 96vw); }
-.choiceGroup {
-  margin: 4px 0 8px;
-  font-size: 11.5px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase;
-  color: var(--text-muted);
-}
-.choiceGroupNote { font-weight: 500; letter-spacing: 0; text-transform: none; }
-.choiceGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0 0 12px; }
-@media (max-width: 560px) { .choiceGrid { grid-template-columns: 1fr; } }
-
-/* Select Save picker */
+/* One athlete's swings (click their name): what goes in their video */
 .pickerDialog {
   width: min(1040px, 96vw);
   max-height: 92vh;
   display: flex;
   flex-direction: column;
 }
-.pickerBody { flex: 1; min-height: 0; overflow: auto; }
-.pickBlock { padding: 12px 0; border-top: 1px solid rgba(127, 127, 127, 0.25); }
-.pickName { font-size: 15px; }
 .rowPicked td { background: rgba(46, 184, 114, 0.08); }
 
-/* Check the match: the per-athlete "Data" tick (unticked = video only). */
+/* Check the match: Save w Data / Save w/o Data per athlete (neither = not
+   saved now), and the athlete's name / video opening their swings. */
+.saveCol { width: 1%; text-align: center; }
+.table th.saveCol { text-align: center; padding-left: 6px; padding-right: 6px; }
+/* Header: the box above its words, kept narrow ("Save w / Data"). */
+.table th.saveCol .dataHead {
+  flex-direction: column;
+  gap: 3px;
+  width: 56px;
+  white-space: normal;
+  line-height: 1.25;
+}
+.nameBtn,
+.cellBtn {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: rgba(46, 184, 114, 0.55);
+  text-underline-offset: 3px;
+}
+.nameBtn { font-weight: 700; }
+.nameBtn:hover,
+.cellBtn:hover { color: #2eb872; }
 .dataHead {
   display: inline-flex;
   align-items: center;
