@@ -3,9 +3,13 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { syncReportMetricsFor } from './report-metrics.util';
 import { typedValueProblems } from './typed-limits';
+import { ManualEntryError, keepEntries, saveEntry } from './manual-entries';
+import { AcademyService } from '../academy/academy.service';
+import { localDate } from '../integrations/move/move-session';
 import { LeaderboardsService } from '../leaderboards/leaderboards.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import type { JwtPayload } from '../auth/jwt.util';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -74,6 +78,7 @@ export class ReportsService {
     private prisma: PrismaService,
     private leaderboards: LeaderboardsService,
     private notifications: NotificationsService,
+    private academy: AcademyService,
   ) {}
 
   async create(data: {
@@ -137,7 +142,12 @@ export class ReportsService {
   async update(id: string, data: { title?: string; content?: string; notes?: string; videoIds?: string }) {
     if (data.content !== undefined) {
       const current = await this.prisma.report.findUnique({ where: { id }, select: { reportType: true, content: true } });
-      if (current) assertPossibleTyped(current.reportType, parseContent(data.content), parseContent(current.content));
+      if (current) {
+        const stored = parseContent(current.content);
+        const next = keepEntries(parseContent(data.content), stored);
+        assertPossibleTyped(current.reportType, next, stored);
+        data = { ...data, content: JSON.stringify(next) };
+      }
     }
     const report = await this.prisma.report.update({ where: { id }, data });
     await this.syncReportMetrics(report);
@@ -172,7 +182,9 @@ export class ReportsService {
         if (value === null) delete content[key];
         else content[key] = value;
       }
-      assertPossibleTyped(current.reportType, content, parseContent(current.content));
+      const stored = parseContent(current.content);
+      keepEntries(content, stored);
+      assertPossibleTyped(current.reportType, content, stored);
       return tx.report.update({
         where: { id },
         data: {
@@ -185,6 +197,32 @@ export class ReportsService {
     await this.syncReportMetrics(report);
     void this.recomputeLeaderboardFor(report.playerId);
     return report;
+  }
+
+  /** The day a report was made, in the academy's time zone (its undated typed
+   *  numbers count as recorded then). */
+  async reportDay(createdAt: Date): Promise<string> {
+    return localDate(createdAt, { offsetMinutes: null, tz: (await this.academy.get()).timeZone || 'UTC' });
+  }
+
+  /** Save one dated set of typed numbers on a report -- a new entry, or an
+   *  edit of the one `body.id` names (see manual-entries). */
+  async saveManualEntry(id: string, body: unknown) {
+    const report = await this.prisma.report.findUnique({ where: { id }, select: { createdAt: true } });
+    if (!report) throw new NotFoundException('Report not found');
+    const reportDay = await this.reportDay(report.createdAt);
+    let entryId = '';
+    try {
+      const updated = await this.transformContent(id, async (content, _tx, reportType) => {
+        const saved = saveEntry(reportType, content, body, { reportDay, newId: randomUUID });
+        entryId = saved.id;
+        return saved.content;
+      });
+      return { report: updated, entryId };
+    } catch (e) {
+      if (e instanceof ManualEntryError) throw new BadRequestException(e.message);
+      throw e;
+    }
   }
 
   /**

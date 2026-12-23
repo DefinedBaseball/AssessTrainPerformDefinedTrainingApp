@@ -3,11 +3,15 @@
 /* ─────────────────────────────────────────────────────────────────────────
    Data -> Player Data (coaches only): pick an athlete and see every data
    point they have, a table per device / entry type, grouped by position.
+   Hitting narrows by device (its files + its manual entries). Hitting and
+   Pitching each switch between the numbers (the tables) and Charts: every
+   session on its own charts.
    Every column can be filtered (text, or > < = and ranges on numbers) and
    sorted. Each row ends with Delete; a deleted point sits in "Recently
    deleted" for 30 days with Restore. Viewer coaches can look, not delete.
    ───────────────────────────────────────────────────────────────────────── */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import * as api from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 import { VideoPlayerModal } from '@/components/assessment/VideoPlayerModal';
@@ -21,6 +25,18 @@ type Cell = api.PlayerDataCell;
 const SECTION_LABEL: Record<Section, string> = {
   PITCHING: 'Pitching', HITTING: 'Hitting', CATCHING: 'Catching', INFIELD: 'Infield', OUTFIELD: 'Outfield', SPEED: 'Speed', OTHER: 'Other',
 };
+const PitchCharts = dynamic(() => import('./PitchCharts'), { ssr: false });
+const HittingCharts = dynamic(() => import('./HittingCharts'), { ssr: false });
+
+/** The device each Hitting table is from; its manual entries go with it. */
+const HITTING_SOURCE: Record<string, string> = {
+  HITTRAX: 'HitTrax', HITTRAX_POI: 'HitTrax', TYPED_HITTRAX: 'HitTrax',
+  BLAST_MOTION: 'Blast Motion', TYPED_BLAST: 'Blast Motion',
+  FULL_SWING: 'Full Swing', TYPED_FULL_SWING: 'Full Swing',
+};
+const HITTING_SOURCES = ['HitTrax', 'Blast Motion', 'Full Swing'];
+const SESSION_SOURCE: Record<string, string> = { HITTRAX: 'HitTrax', FULL_SWING: 'Full Swing' };
+
 const PAGE = 100;
 const LAST_ATHLETE = 'data.playerData.athlete';
 
@@ -33,8 +49,12 @@ const LEAD = [
 
 const fmtDate = (iso: string | null) => {
   if (!iso) return '';
-  const d = new Date(iso);
+  /* A manual entry is a plain day, and a file whose dates have no time reads
+     as exactly midnight UTC: show the day itself, never the evening before. */
+  const day = /^(\d{4}-\d{2}-\d{2})(T00:00:00(\.000)?Z)?$/.exec(iso);
+  const d = new Date(day ? `${day[1]}T12:00:00Z` : iso);
   if (Number.isNaN(d.getTime())) return '';
+  if (day) return d.toLocaleDateString(undefined, { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 };
 const fmtCell = (v: Cell) => (v == null ? '' : typeof v === 'number' ? String(Math.round(v * 1000) / 1000) : v);
@@ -43,6 +63,7 @@ function refKey(r: api.PlayerDataRef): string {
   switch (r.kind) {
     case 'metrics': return `m:${r.ids[0]}`;
     case 'typed': return `t:${r.reportId}:${r.block}`;
+    case 'entry': return `e:${r.reportId}:${r.entryId}:${r.of ?? ''}`;
     case 'box': return `b:${r.reportId}:${r.path}:${r.list}:${r.index}`;
     case 'move': return `v:${r.reportId}:${r.catchId}`;
     case 'armThrow': return `a:${r.reportId}:${r.root}:${r.index}`;
@@ -107,6 +128,10 @@ export function PlayerDataPane() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [section, setSection] = useState<Section | 'ALL'>('ALL');
+  /** Hitting: one device, or all. */
+  const [source, setSource] = useState('ALL');
+  /** Hitting / Pitching: the charts instead of the tables. */
+  const [charts, setCharts] = useState(false);
   const [onlyBad, setOnlyBad] = useState(false);
   const [showDeleted, setShowDeleted] = useState(false);
   const [toast, setToast] = useState<{ text: string; deletedId?: string } | null>(null);
@@ -145,11 +170,12 @@ export function PlayerDataPane() {
   }, []);
   useEffect(() => { void load(playerId); }, [playerId, load]);
 
+  const showSection = (s: Section | 'ALL') => { setSection(s); setSource('ALL'); setCharts(false); };
   const pick = (p: api.Player) => {
     setPlayerId(p.id);
     setQuery('');
     setPickerOpen(false);
-    setSection('ALL');
+    showSection('ALL');
     setShowDeleted(false);
     try { window.localStorage.setItem(LAST_ATHLETE, p.id); } catch { /* private window */ }
   };
@@ -166,7 +192,14 @@ export function PlayerDataPane() {
     for (const t of data?.tables ?? []) m.set(t.section, (m.get(t.section) ?? 0) + t.points.length);
     return [...m];
   }, [data]);
-  const shown = (data?.tables ?? []).filter((t) => section === 'ALL' || t.section === section);
+  const inSection = (data?.tables ?? []).filter((t) => section === 'ALL' || t.section === section);
+  const shown = section === 'HITTING' && source !== 'ALL' ? inSection.filter((t) => HITTING_SOURCE[t.key] === source) : inSection;
+  const countOf = (tables: Table[]) => tables.reduce((n, t) => n + t.points.length, 0);
+  const showCharts = (section === 'PITCHING' || section === 'HITTING') && charts;
+  const sessions = useMemo(
+    () => (data?.charts.sessions ?? []).filter((s) => s.section === section && (source === 'ALL' || SESSION_SOURCE[s.source] === source)),
+    [data, section, source],
+  );
 
   const showToast = (t: { text: string; deletedId?: string }) => {
     setToast(t);
@@ -265,7 +298,7 @@ export function PlayerDataPane() {
               </div>
             )}
           </div>
-          {data && !showDeleted && (
+          {data && !showDeleted && !showCharts && (
             <label className={styles.pdCheck}>
               <input type="checkbox" checked={onlyBad} onChange={(e) => setOnlyBad(e.target.checked)} />
               Only readings that can&apos;t be real
@@ -277,12 +310,33 @@ export function PlayerDataPane() {
         {error && <div className={`${styles.feedback} ${styles.feedbackErr}`} style={{ marginTop: 12 }}>{error}</div>}
         {data && !loading && !showDeleted && (
           <div className={styles.subTabs} style={{ marginTop: 14, marginBottom: 0, flexWrap: 'wrap' }}>
-            <button className={`${styles.subTab} ${section === 'ALL' ? styles.subTabActive : ''}`} onClick={() => setSection('ALL')}>All ({total})</button>
+            <button className={`${styles.subTab} ${section === 'ALL' ? styles.subTabActive : ''}`} onClick={() => showSection('ALL')}>All ({total})</button>
             {sections.map(([s, n]) => (
-              <button key={s} className={`${styles.subTab} ${section === s ? styles.subTabActive : ''}`} onClick={() => setSection(s)}>
+              <button key={s} className={`${styles.subTab} ${section === s ? styles.subTabActive : ''}`} onClick={() => showSection(s)}>
                 {SECTION_LABEL[s]} ({n})
               </button>
             ))}
+          </div>
+        )}
+        {data && !loading && !showDeleted && section === 'HITTING' && (
+          <div className={styles.pdSource} role="group" aria-label="Hitting data from">
+            <span className={styles.pdLabel}>Data from</span>
+            <div className={styles.subTabs} style={{ marginBottom: 0, flexWrap: 'wrap' }}>
+              {['ALL', ...HITTING_SOURCES].map((s) => (
+                <button key={s} aria-pressed={source === s} className={`${styles.subTab} ${source === s ? styles.subTabActive : ''}`} onClick={() => setSource(s)}>
+                  {s === 'ALL' ? 'All' : `${s} (${countOf(inSection.filter((t) => HITTING_SOURCE[t.key] === s))})`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {data && !loading && !showDeleted && (section === 'PITCHING' || section === 'HITTING') && (
+          <div className={styles.pdSource} role="group" aria-label={`${SECTION_LABEL[section]} view`}>
+            <span className={styles.pdLabel}>{section === 'PITCHING' ? 'TrackMan' : 'Show'}</span>
+            <div className={styles.subTabs} style={{ marginBottom: 0, flexWrap: 'wrap' }}>
+              <button aria-pressed={!charts} className={`${styles.subTab} ${!charts ? styles.subTabActive : ''}`} onClick={() => setCharts(false)}>{section === 'PITCHING' ? 'Pitch' : 'Hitting'} Metrics ({countOf(shown)})</button>
+              <button aria-pressed={charts} className={`${styles.subTab} ${charts ? styles.subTabActive : ''}`} onClick={() => setCharts(true)}>Charts</button>
+            </div>
           </div>
         )}
       </div>
@@ -291,11 +345,19 @@ export function PlayerDataPane() {
         <DeletedList playerId={data.player.id} onRestored={() => { setShowDeleted(false); void load(data.player.id, true); showToast({ text: 'Restored' }); }} />
       )}
 
-      {data && !loading && !showDeleted && shown.length === 0 && (
-        <div className={styles.card}><p className={styles.cardDesc}>No data points for {data.player.name} yet.</p></div>
+      {data && !loading && !showDeleted && !showCharts && shown.length === 0 && (
+        <div className={styles.card}><p className={styles.cardDesc}>No {section === 'HITTING' && source !== 'ALL' ? `${source} ` : ''}data points for {data.player.name} yet.</p></div>
       )}
 
-      {data && !loading && !showDeleted && shown.map((t) => (
+      {data && !loading && !showDeleted && showCharts && (section === 'PITCHING' ? (
+        <PitchCharts key={data.player.id} playerId={data.player.id} sessions={sessions} repeated={data.charts.repeated.PITCHING} />
+      ) : source === 'Blast Motion' ? (
+        <div className={styles.card}><p className={styles.cardDesc}>Blast Motion measures the swing, not where the ball went, so there is nothing to chart here. Its numbers are under Hitting Metrics.</p></div>
+      ) : (
+        <HittingCharts key={`${data.player.id}:${source}`} playerId={data.player.id} sessions={sessions} repeated={source === 'ALL' ? data.charts.repeated.HITTING : 0} />
+      ))}
+
+      {data && !loading && !showDeleted && !showCharts && shown.map((t) => (
         <DataTable
           key={`${data.player.id}:${t.key}`}
           table={t}

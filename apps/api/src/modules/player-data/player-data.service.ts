@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ReportsService } from '../reports/reports.service';
 import { parseHitTraxCsv } from '../hittrax/hittrax-match';
@@ -8,6 +9,8 @@ import {
   cleanRef, contentTables, describeContentRef, metricTables, parseObj, removeFromContent, restoreToContent, sortTables,
   tableForRows, trackmanAggregates,
 } from './player-data-build';
+import { chartSessions } from './chart-sessions';
+import { AcademyService } from '../academy/academy.service';
 
 /* ─────────────────────────────────────────────────────────────────────────
    Data -> Player Data (coaches only). Lists every data point an athlete has;
@@ -30,7 +33,7 @@ type ContentPayload = { type: 'content'; at: string | null; reportId: string; un
 export class PlayerDataService {
   private readonly logger = new Logger(PlayerDataService.name);
 
-  constructor(private prisma: PrismaService, private reports: ReportsService) {}
+  constructor(private prisma: PrismaService, private reports: ReportsService, private academy: AcademyService) {}
 
   /* ── list ─────────────────────────────────────────────────────────────── */
 
@@ -53,8 +56,9 @@ export class PlayerDataService {
 
     const ctx = await this.context(metrics, reports);
     const tables = sortTables([...metricTables(metrics, ctx), ...contentTables(reports)]);
+    const charts = chartSessions(metrics, ctx, (await this.academy.get()).timeZone);
     const deleted = await this.prisma.deletedDataPoint.count({ where: { playerId } });
-    return { player: { id: player.id, name: `${player.firstName} ${player.lastName}`.trim() }, tables, deleted };
+    return { player: { id: player.id, name: `${player.firstName} ${player.lastName}`.trim() }, tables, charts, deleted };
   }
 
   /** Report + file name per upload, HitTrax capture CSVs, swing videos. */
@@ -164,7 +168,7 @@ export class PlayerDataService {
       return { ok: true, deletedId: trash.id };
     }
 
-    if (ref.kind === 'typed' || ref.kind === 'box' || ref.kind === 'move' || ref.kind === 'armThrow') {
+    if (ref.kind === 'typed' || ref.kind === 'entry' || ref.kind === 'box' || ref.kind === 'move' || ref.kind === 'armThrow') {
       const report = await this.prisma.report.findUnique({ where: { id: ref.reportId }, select: { id: true, playerId: true, title: true, reportType: true, createdAt: true } });
       if (!report || report.playerId !== playerId) throw new NotFoundException('Report not found');
       let trashId = '';
@@ -173,7 +177,8 @@ export class PlayerDataService {
           const { content: next, undo } = removeFromContent(reportType, content, ref);
           const title = report.title?.trim() || `${reportType.charAt(0)}${reportType.slice(1).toLowerCase()} report`;
           const where = describeContentRef(reportType, content, ref, title);
-          const payload: ContentPayload = { type: 'content', at: report.createdAt.toISOString(), reportId: report.id, undo };
+          const at = undo.op === 'entry' ? undo.entry.date : report.createdAt.toISOString();
+          const payload: ContentPayload = { type: 'content', at, reportId: report.id, undo };
           const trash = await tx.deletedDataPoint.create({
             data: { playerId, section: where.section, tableKey: where.key, label: where.label, payload: JSON.stringify(payload), ...who },
           });
@@ -231,11 +236,12 @@ export class PlayerDataService {
       return { ok: true };
     }
 
-    const report = await this.prisma.report.findUnique({ where: { id: payload.reportId }, select: { id: true, playerId: true } });
+    const report = await this.prisma.report.findUnique({ where: { id: payload.reportId }, select: { id: true, playerId: true, createdAt: true } });
     if (!report || report.playerId !== entry.playerId) throw new ConflictException('Its report was deleted since, so it can\'t come back.');
+    const reportDay = await this.reports.reportDay(report.createdAt);
     try {
       await this.reports.transformContent(report.id, async (content, tx, reportType) => {
-        const next = restoreToContent(reportType, content, payload.undo);
+        const next = restoreToContent(reportType, content, payload.undo, { reportDay, newId: randomUUID });
         await tx.deletedDataPoint.delete({ where: { id } });
         return next;
       });

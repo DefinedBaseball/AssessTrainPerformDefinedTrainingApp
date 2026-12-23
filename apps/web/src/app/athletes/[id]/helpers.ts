@@ -1,4 +1,4 @@
-import type { Player, Metric, Video, AtBatDetail, Pitch } from '@/lib/api';
+import type { Player, Metric, ProgressPoint, Video, AtBatDetail, Pitch } from '@/lib/api';
 import * as api from '@/lib/api';
 import { ageNormGrade } from '@/lib/age-norms';
 import { isPossibleReading } from '@/lib/metric-limits';
@@ -275,7 +275,7 @@ export interface ReportSummary {
 export interface TabProps {
   player: Player & { metrics: Metric[] };
   topMetrics: Record<string, { value: number; unit: string; recordedAt: string }>;
-  progressData: Record<string, { value: number; recordedAt: string }[]>;
+  progressData: Record<string, ProgressPoint[]>;
   videos: Video[];
   reports: ReportSummary[];
   isCoach: boolean;
@@ -1000,6 +1000,37 @@ export function getManualPitchMax(report: ReportSummary | null | undefined): Man
     }
   } catch { /* none */ }
   return out;
+}
+
+/* ── Dated manual entries (content.manualEntries) ──
+   Each save on an Upload Data card. The blocks the getManual* readers above
+   use are the server's summary of them (best Max, average of the rest). */
+export type ManualKind = 'blast' | 'fullswing' | 'hittrax' | 'trackman';
+export interface ManualEntryView {
+  id: string;
+  kind: ManualKind;
+  /** "YYYY-MM-DD". */
+  date: string;
+  values: Record<string, number>;
+  /** Typed before entries had dates: shown on the report's own day. */
+  undated?: boolean;
+}
+
+/** A report's entries for one device, newest first. Numbers typed before
+ *  entries had dates show as one entry with the id "legacy". */
+export function manualEntriesOf(report: ReportSummary | null | undefined, kind: ManualKind, reportDay: string): ManualEntryView[] {
+  if (!report?.content) return [];
+  let list: unknown;
+  try { list = JSON.parse(report.content)?.manualEntries; } catch { return []; }
+  const dated = (Array.isArray(list) ? list : [])
+    .filter((e): e is ManualEntryView => !!e && e.kind === kind && typeof e.id === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(e.date) && !!e.values && typeof e.values === 'object');
+  if (dated.length) return [...dated].reverse().sort((a, b) => b.date.localeCompare(a.date));
+  const block: Record<string, number | null> = kind === 'blast' ? getManualSwingMetrics(report)
+    : kind === 'fullswing' ? getManualBattedBall(report)
+      : kind === 'hittrax' ? getManualHitTrax(report)
+        : getManualPitchMax(report);
+  const values = Object.fromEntries(Object.entries(block).filter((e): e is [string, number] => e[1] != null));
+  return Object.keys(values).length ? [{ id: 'legacy', kind, date: reportDay, values, undated: true }] : [];
 }
 
 /** The best manual Max Velo per pitch type across several reports (an

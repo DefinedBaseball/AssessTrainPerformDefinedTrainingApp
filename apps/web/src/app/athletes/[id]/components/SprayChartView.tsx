@@ -616,7 +616,7 @@ function SprayChart({ dots, selected, onSelect, axis, sliceAgg = null, fieldThir
    SprayChartView — full self-contained widget
    ─────────────────────────────────────────────────────────────────────────── */
 export function SprayChartView({
-  playerId, refreshKey, reportUploadIds, maxWidth, compact = false,
+  playerId, refreshKey, reportUploadIds, range, maxWidth, compact = false,
   onDataRangeChange, hideReadout = false, hideFilters = false,
   hideColorBar = false, noOuterChrome = false, sliceAggregate = false,
   readoutTargetId, includeLiveAtBats = true,
@@ -624,6 +624,8 @@ export function SprayChartView({
   playerId: string;
   refreshKey?: number;
   reportUploadIds?: string[];
+  /** Only readings in this window (ISO): one day of a file that covers many. */
+  range?: { from: string; to: string };
   /** Plot the hitter's live-tracker at-bats (/live) alongside the uploaded
    *  files. Those at-bats aren't attached to any report or date window, so
    *  only the Live Results view shows them; the Swing view passes false and
@@ -756,14 +758,14 @@ export function SprayChartView({
             // column already shares a timestamp with the spray
             // coords, so this is a no-op there.)
             ['spray_x', 'spray_z', 'spray_angle', 'spray_dist', 'ball_type_code', 'max_exit_velo', 'launch_angle', 'distance'],
-            { uploadIds: ids },
+            { uploadIds: ids, ...range },
           ).catch(() => [] as any[]),
       csvSkipped
         ? Promise.resolve([] as any[])
         : api.getSessionData(
             playerId, 'FULL_SWING',
             ['spray_angle', 'distance', 'max_exit_velo', 'launch_angle', 'bat_speed', 'squared_up_pct'],
-            { uploadIds: ids },
+            { uploadIds: ids, ...range },
           ).catch(() => [] as any[]),
       /* Live-tracker AtBats — pulls every AtBat for this hitter so we
          can plot the sprayX/sprayY coords the coach tapped on the
@@ -991,7 +993,7 @@ export function SprayChartView({
       setDataRange(minTs && maxTs ? { start: minTs, end: maxTs } : null);
       setLoading(false);
     }).catch(() => { setSprayDots([]); setDataRange(null); setLoading(false); });
-  }, [playerId, refreshKey, JSON.stringify(reportUploadIds || []), includeLiveAtBats]);
+  }, [playerId, refreshKey, JSON.stringify(reportUploadIds || []), range?.from, range?.to, includeLiveAtBats]);
 
   const activeDot = selectedDot !== null ? filteredDots[selectedDot] : null;
   const dataRangeLabel = dataRange

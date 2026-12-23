@@ -46,8 +46,12 @@ import * as path from 'path';
 import { typedValueProblems } from '../src/modules/reports/typed-limits';
 import {
   trackmanAggregates, metricTables, contentTables, removeFromContent, restoreToContent, recomputeBox, captureRowFor,
-  tableForRows, BOX_GROUPS, PointConflict, MetricRow, BuildCtx, cleanRef,
+  tableForRows, BOX_GROUPS, PointConflict, MetricRow, BuildCtx, cleanRef, describeContentRef,
 } from '../src/modules/player-data/player-data-build';
+import { ManualEntryError, entriesOf, keepEntries, saveEntry } from '../src/modules/reports/manual-entries';
+import { buildTrendPoints, sessionUploadIds } from '../src/modules/reports/trend-points';
+import { Reading, Session, expandDays, findRepeats, sessionsToCompare, splitByDay } from '../src/modules/reports/sessions';
+import { chartSessions } from '../src/modules/player-data/chart-sessions';
 import { pushAggregates } from '../src/modules/uploads/parsers/trackman-pdf-pitches';
 import { extractReportMetrics } from '../src/modules/reports/report-metrics.util';
 import { defaultLiftingConfig, validateLiftingConfig, validateMetrics, LIFTING_CATALOG, mergeCatalog, humanizeMetricKey, humanizeTestCode, validatePlayerIds } from '../src/modules/lifting/lifting-catalog';
@@ -1430,6 +1434,240 @@ function asRows(source: string, parsed: { metricType: string; value: number; uni
   }));
 }
 
+// ─── Dated manual entries + one trend point per session ─────────────────
+
+async function manualEntryTests() {
+  let seq = 0;
+  const ctx = { reportDay: '2026-11-02', newId: () => `e${++seq}`, now: new Date('2026-12-22T18:00:00Z') };
+  const report = (id: string, reportType: string, content: unknown, day = '2026-11-02'): any =>
+    ({ id, title: 'Assessment', reportType, content: JSON.stringify(content), createdAt: new Date(`${day}T18:00:00Z`) });
+
+  await test('Manual entries: each save is kept; the report shows the best Max and the average of the rest', () => {
+    const one = saveEntry('HITTING', { coachNotes: 'x' }, { kind: 'blast', date: '2026-12-01', values: { max_bat_speed: 70.2, attack_angle: 8, plane_score: null } }, ctx);
+    const two = saveEntry('HITTING', one.content, { kind: 'blast', date: '2026-12-15', values: { max_bat_speed: '68.4', attack_angle: 11 } }, ctx);
+    assertEqual(entriesOf(two.content).map((e) => `${e.date}:${e.values.max_bat_speed}`).join(), '2026-12-01:70.2,2026-12-15:68.4', 'both kept with their dates');
+    assertEqual(two.content.manualSwingMetrics.max_bat_speed, 70.2, 'best max');
+    assertEqual(two.content.manualSwingMetrics.attack_angle, 9.5, 'average angle');
+    assertEqual(two.content.manualSwingMetrics.plane_score, null, 'blank stays blank');
+    assertEqual(two.content.manualEntryModes.blast, true, 'section shows');
+    assertEqual(two.content.coachNotes, 'x', 'nothing else touched');
+    const edited = saveEntry('HITTING', two.content, { id: one.id, kind: 'blast', date: '2026-12-02', values: { max_bat_speed: 66 } }, ctx);
+    assertEqual(entriesOf(edited.content).length, 2, 'an edit replaces');
+    assertEqual(edited.content.manualSwingMetrics.max_bat_speed, 68.4, 'worked out again');
+    assertEqual(edited.content.manualSwingMetrics.attack_angle, 11, 'the edited entry has no angle now');
+  });
+
+  await test('Manual entries: numbers typed before dates existed become an entry on the report\'s day, never lost', () => {
+    const old = { manualSwingMetrics: { max_bat_speed: '71', avg_bat_speed: 64, time_to_contact: 0 }, manualEntryModes: { blast: true, hittrax: true }, manualHitTrax: { max_exit_velo: 90 } };
+    const { content } = saveEntry('HITTING', old, { kind: 'blast', date: '2026-12-15', values: { max_bat_speed: 69 } }, ctx);
+    assertEqual(entriesOf(content, 'blast').map((e) => `${e.date}:${JSON.stringify(e.values)}`).join(' '),
+      '2026-11-02:{"max_bat_speed":71,"avg_bat_speed":64} 2026-12-15:{"max_bat_speed":69}', 'old numbers kept, blank 0 left out');
+    assertEqual(content.manualHitTrax.max_exit_velo, 90, 'other devices untouched');
+    assertEqual(content.manualEntryModes.hittrax, true, 'other flags untouched');
+    const e = saveEntry('HITTING', old, { id: 'legacy', kind: 'blast', date: '2026-10-30', values: { max_bat_speed: 72 } }, ctx);
+    assertEqual(entriesOf(e.content).map((x) => `${x.date}:${x.values.max_bat_speed}`).join(), '2026-10-30:72', 'editing the undated numbers dates them');
+  });
+
+  await test('Manual entries: bad input is refused in plain words', () => {
+    const tryIt = (type: string, body: any) => { try { saveEntry(type, {}, body, ctx); return ''; } catch (e) { return e instanceof ManualEntryError ? e.message : `!! ${e}`; } };
+    const ok = { max_exit_velo: 90 };
+    assertEqual(tryIt('HITTING', { kind: 'hittrax', date: '2026-12-01', values: { max_exit_velo: 950 } }), 'Check this number — HitTrax Max Exit Velo 950 isn\'t possible (0 to 130 mph). Nothing was saved.', 'impossible');
+    assertEqual(tryIt('HITTING', { kind: 'hittrax', date: '2026-02-30', values: ok }), 'Pick the date these numbers are from.', 'no such day');
+    assertEqual(tryIt('HITTING', { kind: 'hittrax', date: '2026-12-25', values: ok }), 'That date is in the future.', 'future');
+    assertEqual(tryIt('HITTING', { kind: 'hittrax', date: '2026-12-23', values: ok }), '', 'already tomorrow somewhere');
+    assertEqual(tryIt('HITTING', { kind: 'hittrax', date: '2026-12-01', values: { max_exit_velo: 0, junk: 4 } }), 'Type at least one number first.', 'nothing typed');
+    assertEqual(tryIt('PITCHING', { kind: 'hittrax', date: '2026-12-01', values: ok }), 'That kind of entry doesn\'t go on this report.', 'wrong report');
+    assert(tryIt('HITTING', { id: 'gone', kind: 'hittrax', date: '2026-12-01', values: ok }).startsWith('That entry was changed or removed'), 'edited after a delete');
+  });
+
+  await test('Manual entries: another save on the report can\'t drop them or their block', () => {
+    const { content } = saveEntry('PITCHING', {}, { kind: 'trackman', date: '2026-12-01', values: { Fastball: 88, Slider: 77 } }, ctx);
+    assertEqual(JSON.stringify(content.manualPitchMax), '{"Fastball":88,"Slider":77}', 'only typed pitches');
+    const next = keepEntries({ manualPitchMax: null, manualEntries: [], notes: 'n' }, content);
+    assertEqual(next.manualEntries.length, 1, 'entries kept');
+    assertEqual(next.manualPitchMax.Fastball, 88, 'block kept');
+    const plain = keepEntries({ manualPitchMax: { Fastball: 80 }, manualEntries: [{ junk: 1 }] }, {});
+    assertEqual(plain.manualEntries, undefined, 'entries only come from the entry route');
+    assertEqual(plain.manualPitchMax.Fastball, 80, 'a report with none is saved as sent');
+  });
+
+  await test('Player Data: manual entries are a row each on their day; delete and restore redo the report', () => {
+    let c = saveEntry('HITTING', {}, { kind: 'hittrax', date: '2026-12-01', values: { max_exit_velo: 92.5, ld_pct: 40 } }, ctx).content;
+    const b = saveEntry('HITTING', c, { kind: 'hittrax', date: '2026-12-10', values: { max_exit_velo: 95 } }, ctx);
+    c = b.content;
+    const t = contentTables([report('r1', 'HITTING', c)]).find((x) => x.key === 'TYPED_HITTRAX')!;
+    assertEqual(t.points.map((p) => `${p.at}:${p.cells['Max Exit Velo']}`).join(), '2026-12-01:92.5,2026-12-10:95', 'dated rows');
+    const ref = cleanRef(t.points[1].ref)!;
+    const { content: after, undo } = removeFromContent('HITTING', c, ref);
+    assertEqual(after.manualHitTrax.max_exit_velo, 92.5, 'best of what is left');
+    assertEqual(describeContentRef('HITTING', c, ref, 'Assessment').label, 'HitTrax manual entry · Dec 10, 2026 · Assessment', 'named in Recently deleted');
+    assertEqual(restoreToContent('HITTING', after, undo).manualHitTrax.max_exit_velo, 95, 'back');
+    let twice = false;
+    try { restoreToContent('HITTING', c, undo); } catch (e) { twice = e instanceof PointConflict; }
+    assert(twice, 'never put back twice');
+    const none = removeFromContent('HITTING', after, t.points[0].ref).content;
+    assertEqual(none.manualEntries, undefined, 'last one gone');
+    assertEqual(none.manualHitTrax.max_exit_velo, null, 'numbers cleared');
+    assertEqual(none.manualEntryModes.hittrax, false, 'section off');
+  });
+
+  await test('Player Data: undated numbers deleted, then a dated entry saved: the restore comes back beside it', () => {
+    const old = { manualHitTrax: { max_exit_velo: '98.2' }, manualEntryModes: { hittrax: true } };
+    const gone = removeFromContent('HITTING', old, { kind: 'entry', reportId: 'r1', entryId: 'legacy', of: 'hittrax' });
+    assertEqual(gone.content.manualHitTrax.max_exit_velo, null, 'cleared');
+    const { content } = saveEntry('HITTING', gone.content, { kind: 'hittrax', date: '2026-12-10', values: { max_exit_velo: 95 } }, ctx);
+    const back = restoreToContent('HITTING', content, gone.undo, ctx);
+    assertEqual(entriesOf(back).map((e) => `${e.date}:${e.values.max_exit_velo}`).join(), '2026-11-02:98.2,2026-12-10:95', 'both');
+    assertEqual(back.manualHitTrax.max_exit_velo, 98.2, 'best of both');
+    const stale = contentTables([report('r1', 'HITTING', old)])[0].points[0].ref;
+    let conflict = false;
+    try { removeFromContent('HITTING', back, stale); } catch (e) { conflict = e instanceof PointConflict; }
+    assert(conflict, 'an old page can\'t blank the entries\' summary');
+    assertEqual(cleanRef({ kind: 'entry', reportId: 'r1', entryId: 'legacy' }), null, 'legacy needs its device');
+  });
+
+  await test('Player Data: a PDF pitch lists its metrics, not a location; a CSV pitch keeps both', () => {
+    const raw = { pitchType: 'Fastball', relSpeed: 88.4, spinRate: 2210, plateLocHeight: 2.4, plateLocSide: 0.3 };
+    const at = new Date('2026-12-01T12:00:00Z');
+    const pitch = (extra: object, up: string) => asRows('TRACKMAN', [{ metricType: 'trackman_pitch', value: 88.4, unit: 'mph', recordedAt: at, rawData: { ...raw, ...extra } }], up);
+    const pdf = metricTables(pitch({ pdfSource: true, pdfPerPitch: true }, 'p1'), emptyCtx())[0];
+    assertEqual(pdf.points[0].cells.Spin, 2210, 'metrics');
+    assertEqual(pdf.columns.some((c) => c.key.startsWith('Plate')), false, 'no location columns');
+    const both = metricTables([...pitch({ pdfSource: true, pdfPerPitch: true }, 'p1'), ...pitch({}, 'c1')], emptyCtx())[0];
+    assertEqual(both.points.map((p) => p.cells['Plate Height']).join('|'), '|2.4', 'only the CSV pitch has one');
+  });
+
+  await test('Trends: one point per upload and per manual entry, on its own day', () => {
+    const g = (uploadId: string, source: string, at: string, ...metrics: [string, number, number][]): Session =>
+      ({ id: uploadId, uploadId, source, day: at.slice(0, 10), from: new Date(at), to: new Date(at), metrics: metrics.map(([metricType, max, avg]) => ({ metricType, max, avg, min: 1, count: 9 })) });
+    let content: any = { csvUploads: { hittrax: { uploadIds: ['h1', 'h2'] }, blast: { uploadId: 'b1' } } };
+    content = saveEntry('HITTING', content, { kind: 'fullswing', date: '2026-12-05', values: { max_exit_velo: 97 } }, ctx).content;
+    const reports = [report('r1', 'HITTING', content), report('r2', 'HITTING', { csvUploads: { hittrax: { uploadIds: ['h2'] } } }), report('r3', 'CATCHING', {})];
+    const groups = [
+      g('h1', 'HITTRAX', '2026-11-20T23:30:00Z', ['max_exit_velo', 94, 85], ['avg_exit_velo', 99, 99]),
+      g('h2', 'HITTRAX', '2026-12-10T23:30:00Z', ['max_exit_velo', 96, 88]), g('b1', 'BLAST_MOTION', '2026-12-01T00:00:00Z', ['max_bat_speed', 70, 70]),
+    ];
+    const rows = [
+      { source: 'REPORT_r1', metricType: 'max_exit_velo', value: 97, recordedAt: new Date('2026-11-02T18:00:00Z') },
+      { source: 'REPORT_r1', metricType: 'squared_up_pct', value: 80, recordedAt: new Date('2026-11-02T18:00:00Z') },
+      { source: 'REPORT_r3', metricType: 'pop_time', value: 2.01, recordedAt: new Date('2026-11-02T18:00:00Z') },
+    ];
+    assertEqual(sessionUploadIds(reports).join(), 'h1,h2,b1', 'every file once');
+    const out = buildTrendPoints(['max_exit_velo', 'avg_exit_velo', 'max_bat_speed', 'pop_time', 'squared_up_pct'], reports, groups, rows);
+    assertEqual(out.max_exit_velo.map((p) => `${p.recordedAt.slice(0, 10)}=${p.value} ${p.from}`).join(),
+      '2026-11-20=94 HitTrax,2026-12-05=97 Manual entry · Full Swing,2026-12-10=96 HitTrax', 'a dot each; a file on two reports is one');
+    assertEqual(out.avg_exit_velo.map((p) => p.value).join(), '85,88', 'mean of the swings');
+    assertEqual(out.max_bat_speed[0].recordedAt, '2026-12-01', 'a date with no time stays that day');
+    assertEqual(out.pop_time.length, 1, 'other reports: one per report');
+    assertEqual(out.squared_up_pct.length, 1, 'nothing a report carries is lost');
+  });
+
+  await test('Trends: the same session uploaded again is one dot; two sessions on one day stay two', () => {
+    const up = (uploadId: string, start: string, evs: number[], opts: { source?: string; step?: number; metric?: string } = {}) =>
+      evs.flatMap((value, i) => [
+        { uploadId, source: opts.source ?? 'HITTRAX', metricType: opts.metric ?? 'max_exit_velo', value, recordedAt: new Date(Date.parse(start) + i * (opts.step ?? 20_000)) },
+        { uploadId, source: opts.source ?? 'HITTRAX', metricType: 'launch_angle', value: value / 10, recordedAt: new Date(Date.parse(start) + i * (opts.step ?? 20_000)) },
+      ]);
+    /** As the trend charts run it: single readings only where they're needed. */
+    const repeats = (...lists: Reading[][]) => {
+      const sessions = splitByDay(lists.flat(), 'America/Chicago');
+      const need = new Set(sessionsToCompare(sessions).map((x) => x.id));
+      for (const x of sessions) if (!need.has(x.id)) delete x.readings;
+      return [...findRepeats(sessions)].map((id) => id.split('|')[0]).sort().join();
+    };
+    const day = '2026-12-14T17:00:00.500Z';
+    assertEqual(repeats(up('a', day, [85, 89, 93]), up('b', day, [85, 89, 93])), 'b', 'saved twice');
+    assertEqual(repeats(up('a', day, [85, 89, 93]), up('b', '2026-12-14T17:00:20.499Z', [89, 93])), 'b', 'saved again with fewer swings (a millisecond off)');
+    assertEqual(repeats(up('a', day, [85, 89, 93]), up('b', '2026-12-14T22:00:00Z', [82, 86, 91])), '', 'two sessions the same day');
+    assertEqual(repeats(up('a', day, [85, 89, 93]), up('b', '2026-12-14T17:00:20.500Z', [89, 94])), '', 'one swing differs');
+    assertEqual(repeats(up('a', day, [85]), up('b', '2026-12-20T17:00:00Z', [85])), '', 'one matching swing on another day is chance');
+    assertEqual(repeats(up('a', day, [85, 89]), up('b', day, [85, 89], { source: 'FULL_SWING' })), '', 'two devices are two sessions');
+    // A PDF whose pitches all carry the report's day, then a copy dated by its upload.
+    const pdf = { source: 'TRACKMAN', step: 0, metric: 'trackman_pitch' };
+    assertEqual(repeats(up('late', '2026-11-19T23:10:07Z', [80, 81, 82, 83, 85], pdf), up('real', '2026-06-13T12:00:00Z', [80, 81, 82, 83, 85], pdf)), 'late', 'the PDF\'s own date wins');
+    assertEqual(repeats(up('a', '2026-06-13T12:00:00Z', [80, 81, 82], pdf), up('b', '2026-06-13T12:00:00Z', [81], pdf)), '', 'dated by day only: a shorter PDF is its own session');
+    // Every session of a season in one export: a session per day, each matched on its own.
+    const season = [...up('z', day, [85, 89, 93]), ...up('z', '2026-12-20T17:00:00Z', [90, 95])];
+    assertEqual(repeats(season, up('a', day, [85, 89, 93])), 'z', 'the day already uploaded is the repeat; the export\'s other day stays');
+    assertEqual(repeats(season, up('b', '2026-12-20T17:00:00Z', [90])), 'b', 'part of one of its days');
+
+    const content = { csvUploads: { hittrax: { uploadIds: ['a', 'b'] } }, manualEntries: [
+      { id: '1', kind: 'hittrax', date: '2026-12-20', values: { max_exit_velo: 95, distance: 300 }, savedAt: '1' },
+      { id: '2', kind: 'hittrax', date: '2026-12-20', values: { distance: 300, max_exit_velo: 95 }, savedAt: '2' },
+      { id: '3', kind: 'hittrax', date: '2026-12-20', values: { max_exit_velo: 96 }, savedAt: '3' },
+    ] };
+    const rows = [{ source: 'REPORT_r1', metricType: 'max_exit_velo', value: 96, recordedAt: new Date(day) }, { source: 'REPORT_r2', metricType: 'max_exit_velo', value: 93, recordedAt: new Date(day) }];
+    const groups = splitByDay([...up('a', day, [85, 89, 93]), ...up('b', day, [85, 89, 93])], 'America/Chicago');
+    const pts = buildTrendPoints(['max_exit_velo'], [report('r1', 'HITTING', content), report('r2', 'HITTING', { csvUploads: { hittrax: { uploadIds: ['b'] } } })], groups, rows, findRepeats(groups));
+    assertEqual(pts.max_exit_velo.map((p) => p.value).join(), '93,95,96', 'one dot per session, one per different entry, none for a report holding only the copy');
+  });
+
+  await test('Sessions: a file covering many days is one session per day', () => {
+    const swing = (at: string, value: number, over: Partial<Reading> = {}): Reading => ({ uploadId: 'u', source: 'HITTRAX', metricType: 'max_exit_velo', value, recordedAt: new Date(at), ...over });
+    const ids = (rows: Reading[], tz = 'America/Chicago') => splitByDay(rows, tz).map((x) => `${x.day}:${x.metrics[0].count}`).join();
+    assertEqual(ids([swing('2026-12-05T23:00:00Z', 90), swing('2026-12-03T23:00:00Z', 80), swing('2026-12-04T01:30:00Z', 84)]), '2026-12-03:2,2026-12-05:1', 'the academy\'s days, in order');
+    assertEqual(ids([swing('2026-12-04T05:30:00Z', 80), swing('2026-12-04T06:20:00Z', 84)]), '2026-12-03:2', 'a session past midnight stays one');
+    assertEqual(ids([swing('2026-12-03T23:30:00Z', 80), swing('2026-12-04T00:20:00Z', 84)], 'UTC'), '2026-12-03:2', 'also with no time zone set');
+    assertEqual(ids([swing('2026-12-03T00:00:00Z', 80), swing('2026-12-04T00:00:00Z', 84)]), '2026-12-03:1,2026-12-04:1', 'dates with no time stay their own day');
+    const tm = { source: 'TRACKMAN', metricType: 'trackman_pitch' };
+    const pitches = splitByDay([swing('2026-12-03T00:00:00Z', 80, tm), swing('2026-12-04T00:00:00Z', 84, tm), swing('2026-12-04T00:00:00Z', 82, { source: 'TRACKMAN', metricType: 'fb_max_velo' })], 'UTC');
+    assertEqual(pitches.map((x) => x.metrics.map((m) => `${m.metricType}=${m.max}`).join()).join(' '), 'trackman_pitch=80 trackman_pitch=84', 'the whole file\'s own averages belong to no day');
+
+    const content = { csvUploads: { hittrax: { uploadIds: ['u'] } } };
+    const pts = buildTrendPoints(['max_exit_velo', 'avg_exit_velo'], [report('r1', 'HITTING', content)], splitByDay([swing('2026-12-03T23:00:00Z', 80), swing('2026-12-03T23:05:00Z', 90), swing('2026-12-05T23:00:00Z', 88)], 'America/Chicago'), []);
+    assertEqual(pts.max_exit_velo.map((p) => `${p.recordedAt.slice(0, 10)}=${p.value}`).join(), '2026-12-03=90,2026-12-05=88', 'a dot per day');
+    assertEqual(pts.avg_exit_velo.map((p) => p.value).join(), '85,88', 'each day its own average');
+  });
+  await test('Sessions: a Blast file covering many days keeps each day', () => {
+    const row = (date: string, bat: string, angle: string) => ({ Date: date, 'Bat Speed (mph)': bat, 'Attack Angle (deg)': angle });
+    const parse = (rows: Record<string, string>[]) => new BlastMotionParser().parse(rows, new Date('2026-12-20')).success;
+    const out = parse([row('2026-12-03', '70', '10'), row('2026-12-03', '74', '12'), row('2026-12-05', '68', '20')]);
+    const max = out.find((m) => m.metricType === 'max_bat_speed')!;
+    assertEqual(max.value, 74, 'the file\'s own numbers are unchanged');
+    assertEqual(JSON.stringify(max.rawData), '{"type":"session_summary","days":[{"day":"2026-12-03","value":74},{"day":"2026-12-05","value":68}]}', 'best of each day');
+    assertEqual(JSON.stringify(parse([row('2026-12-03', '70', '10')])[0].rawData), '{"type":"session_summary"}', 'one day: as before');
+    const days = splitByDay(expandDays(out.map((m) => ({ ...m, uploadId: 'b', source: 'BLAST_MOTION', rawData: JSON.stringify(m.rawData) }))), 'America/Chicago');
+    assertEqual(days.map((d) => `${d.day} ${d.metrics.map((m) => m.avg).join('/')}`).join(), '2026-12-03 74/72/11,2026-12-05 68/68/20', 'max / avg bat speed + attack angle per day');
+  });
+  await test('Data charts: every session on its own, with the charts it has readings for', () => {
+    let n = 0;
+    const m = (uploadId: string | null, source: string, metricType: string, at: string, value = 1, raw: unknown = {}): MetricRow =>
+      ({ id: `m${n++}`, source, metricType, value, unit: '', recordedAt: new Date(at), rawData: JSON.stringify(raw), uploadId });
+    const ball = (id: string, at: string, ev: number) => [m(id, 'HITTRAX', 'max_exit_velo', at, ev), m(id, 'HITTRAX', 'spray_z', at, ev * 2), m(id, 'HITTRAX', 'strike_zone', at, 5)];
+    const pitch = (id: string | null, at: string, v: number, raw: unknown = {}) => m(id, 'TRACKMAN', 'trackman_pitch', at, v, raw);
+    const uploads = new Map([['h', { reportId: 'r', reportTitle: 'Fall', fileName: 'fall.csv' }]]);
+    const out = chartSessions([
+      ...ball('h', '2026-12-03T23:00:00Z', 80), ...ball('h', '2026-12-03T23:01:00Z', 84), ...ball('h', '2026-12-05T23:00:00Z', 88),
+      ...ball('copy', '2026-12-03T23:00:00Z', 80), ...ball('copy', '2026-12-03T23:01:00Z', 84),
+      m('poi', 'HITTRAX_POI', 'poi_depth', '2026-12-05T23:00:00.200Z', 9),
+      m('ev', 'HITTRAX', 'max_exit_velo', '2026-12-06T23:00:00Z', 70), m('blast', 'BLAST_MOTION', 'max_bat_speed', '2026-12-06T23:00:00Z', 70),
+      m('fs', 'FULL_SWING', 'spray_angle', '2026-12-07T23:00:00Z', 5), m('fs', 'FULL_SWING', 'distance', '2026-12-07T23:00:00Z', 250), m('fs', 'FULL_SWING', 'max_exit_velo', '2026-12-07T23:00:00Z', 91),
+      pitch('t', '2026-12-08T00:00:00Z', 81), pitch('t', '2026-12-09T00:00:00Z', 82), pitch('sum', '2026-12-10T12:00:00Z', 83, { pdfSource: true }),
+      m('t', 'TRACKMAN', 'fb_max_velo', '2026-12-09T00:00:00Z', 82), m('sum', 'TRACKMAN', 'fb_max_velo', '2026-12-10T12:00:00Z', 83),
+    ], { uploads, uploadCapture: new Map(), captures: new Map(), swingVideos: new Map() }, 'America/Chicago');
+    assertEqual(out.sessions.map((x) => `${x.uploadId} ${x.from.slice(5, 10)} ${x.count} ${x.charts.join('+') || '-'}`).join(', '),
+      'sum 12-10 0 -, t 12-09 1 pitches, t 12-08 1 pitches, fs 12-07 1 spray, ev 12-06 1 -, h 12-05 1 spray+zone+contact, h 12-03 2 spray+zone', 'newest first; Blast and made-up pitches have no charts');
+    assertEqual(out.sessions.find((x) => x.charts.includes('contact'))!.poiUploadId, 'poi', 'the POI file joins its session');
+    assertEqual(`${out.sessions[5].report} ${out.sessions[5].file}`, 'Fall fall.csv', 'names');
+    assertEqual(JSON.stringify(out.repeated), '{"HITTING":1,"PITCHING":0}', 'the copy is left out');
+    // An older copy left behind by a deleted report: the one on a report is shown, as on Trends.
+    const five = (id: string, day: string) => [81, 82, 83, 84, 85].map((v) => pitch(id, `${day}T12:00:00Z`, v));
+    const two = chartSessions([...five('old', '2026-12-01'), ...five('h', '2026-12-02')],
+      { uploads, uploadCapture: new Map(), captures: new Map(), swingVideos: new Map() }, 'America/Chicago');
+    assertEqual(two.sessions.map((x) => `${x.uploadId} ${x.report}`).join(), 'h Fall', 'the copy on a report wins');
+  });
+  await test('Trends: a report from before entries had dates plots its typed numbers on its own day', () => {
+    const content = { manualBattedBall: { max_exit_velo: 91, distance: 250 }, manualHitTrax: { max_exit_velo: 93 }, manualSwingMetrics: { max_bat_speed: 0 } };
+    const out = buildTrendPoints(['max_exit_velo', 'distance', 'max_bat_speed'], [report('r1', 'HITTING', content)], [], []);
+    assertEqual(JSON.stringify(out.max_exit_velo), '[{"value":93,"recordedAt":"2026-11-02T18:00:00.000Z","from":"Manual entry"}]', 'one point, the higher max');
+    assertEqual(out.distance.length, 1, 'distance');
+    assertEqual(out.max_bat_speed, undefined, 'a blank 0 is no point');
+    const pitch = saveEntry('PITCHING', {}, { kind: 'trackman', date: '2026-12-03', values: { Fastball: 87, Cutter: 89, Slider: 92 } }, ctx).content;
+    const fb = buildTrendPoints(['fb_max_velo'], [report('p1', 'PITCHING', pitch)], [], []);
+    assertEqual(fb.fb_max_velo.map((p) => `${p.recordedAt}=${p.value}`).join(), '2026-12-03=89', 'best fastball-family pitch');
+  });
+}
+
 async function playerDataTests() {
   await test('Player Data: TrackMan re-average equals what the parsers wrote (CSV + PDF)', () => {
     const rows = [
@@ -1870,6 +2108,7 @@ async function run() {
   await collegeTests();
   await metricLimitsTests();
   await playerDataTests();
+  await manualEntryTests();
   await playerDataFormCopyTests();
   await trackmanVideoTests();
 

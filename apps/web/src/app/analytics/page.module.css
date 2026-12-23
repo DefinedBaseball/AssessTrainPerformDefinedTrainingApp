@@ -1129,6 +1129,16 @@
 }
 .pdMatch:hover, .pdMatch[aria-selected="true"] { background: rgba(127, 127, 127, 0.18); }
 .pdMuted { color: var(--muted); font-weight: 500; }
+.pdSource { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.pdDot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+.pdReadout {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 34px; padding: 6px 12px; margin-bottom: 10px;
+  border: 1px solid var(--border); border-radius: 10px; font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums;
+}
+.pdCharts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
+.pdChart { margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.pdChart figcaption { font-size: 12px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
+.pdChart svg { width: 100%; height: auto; }
 .pdCheck { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text); padding-bottom: 9px; cursor: pointer; }
 
 .pdTableWrap {

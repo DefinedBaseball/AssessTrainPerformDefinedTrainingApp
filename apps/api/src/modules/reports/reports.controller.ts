@@ -79,6 +79,16 @@ export class ReportsController {
     return this.reportsService.mergeContent(id, dto);
   }
 
+  @Post(':id/manual-entries')
+  @Roles('COACH')
+  @ApiOperation({ summary: 'Save one dated set of typed numbers (new, or an edit when `id` is given) (COACH only)' })
+  saveManualEntry(
+    @Param('id') id: string,
+    @Body() dto: { id?: string; kind?: string; date?: string; values?: Record<string, number | null> },
+  ) {
+    return this.reportsService.saveManualEntry(id, dto);
+  }
+
   @Post(':id/videos')
   @Roles('COACH', 'PLAYER')
   @ApiOperation({ summary: 'Attach an uploaded clip to a report (athletes: their own clip, their own report)' })

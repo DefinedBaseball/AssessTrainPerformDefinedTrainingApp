@@ -1040,13 +1040,18 @@ export async function createMetric(playerId: string, data: {
   });
 }
 
+/** One point of a metric over time. With source REPORT (the trend charts):
+ *  one per session for Hitting / Pitching, `from` saying what it was, and
+ *  `recordedAt` a plain "YYYY-MM-DD" when only the day is known. */
+export interface ProgressPoint { value: number; recordedAt: string; from?: string }
+
 export async function getMetricProgress(
   playerId: string,
   metricType: string,
   source?: string,
 ) {
   const qs = source ? `?source=${encodeURIComponent(source)}` : '';
-  return request<{ value: number; recordedAt: string }[]>(
+  return request<ProgressPoint[]>(
     `/players/${playerId}/metrics/progress/${metricType}${qs}`,
   );
 }
@@ -1060,7 +1065,7 @@ export async function getMetricProgressBatch(
 ) {
   const qs = new URLSearchParams({ types: metricTypes.join(',') });
   if (source) qs.set('source', source);
-  return request<Record<string, { value: number; recordedAt: string }[]>>(
+  return request<Record<string, ProgressPoint[]>>(
     `/players/${playerId}/metrics/progress-batch?${qs.toString()}`,
   );
 }
@@ -1118,6 +1123,8 @@ export interface TrackmanPitch {
   horzApprAngle: number | null;
   pitchCall: string | null;
   pitcherThrows: string | null;
+  /** The uploaded file (session) it came from. */
+  uploadId?: string | null;
   /** True for pitches rebuilt from a Trackman PDF report (table-driven, not
    *  per-pitch tracked) — the Pitching tab renders these non-interactive. */
   pdfSource?: boolean;
@@ -1914,6 +1921,18 @@ export async function mergeReportContent(
   return request<any>(`/reports/${id}/content`, {
     method: 'PATCH',
     body: JSON.stringify(data),
+  });
+}
+
+/** Save one dated set of typed numbers on a report: a new entry, or an edit
+ *  when `id` is given ("legacy" = the report's undated numbers). */
+export async function saveManualEntry(
+  reportId: string,
+  entry: { id?: string; kind: 'blast' | 'fullswing' | 'hittrax' | 'trackman'; date: string; values: Record<string, number | null> },
+) {
+  return request<{ report: any; entryId: string }>(`/reports/${reportId}/manual-entries`, {
+    method: 'POST',
+    body: JSON.stringify(entry),
   });
 }
 
@@ -3961,6 +3980,7 @@ export type PlayerDataCell = string | number | null;
 export type PlayerDataRef =
   | { kind: 'metrics'; ids: string[] }
   | { kind: 'typed'; reportId: string; block: string; check: string }
+  | { kind: 'entry'; reportId: string; entryId: string; of?: 'blast' | 'fullswing' | 'hittrax' | 'trackman' }
   | { kind: 'box'; reportId: string; path: string; list: 'attempts' | 'csvAttempts'; index: number; value: number }
   | { kind: 'move'; reportId: string; sessionId: string; catchId: string }
   | { kind: 'armThrow'; reportId: string; root: 'infieldAssessment' | 'outfieldAssessment'; index: number; value: number };
@@ -3983,7 +4003,31 @@ export interface PlayerDataTable {
   columns: { key: string; label: string; numeric: boolean }[];
   points: PlayerDataPoint[];
 }
-export interface PlayerDataResult { player: { id: string; name: string }; tables: PlayerDataTable[]; deleted: number }
+/** One session to chart: an upload, one day of it (Player Data -> Charts). */
+export interface PlayerDataSession {
+  id: string;
+  section: 'HITTING' | 'PITCHING';
+  source: 'HITTRAX' | 'FULL_SWING' | 'TRACKMAN';
+  /** First and last reading (ISO). */
+  from: string;
+  to: string;
+  /** Batted balls, or pitches. */
+  count: number;
+  uploadId: string;
+  /** A HitTrax POI file of the same session. */
+  poiUploadId: string | null;
+  report: string | null;
+  file: string | null;
+  /** Charts it has readings for; none = numbers only. */
+  charts: ('spray' | 'zone' | 'contact' | 'pitches')[];
+}
+export interface PlayerDataResult {
+  player: { id: string; name: string };
+  tables: PlayerDataTable[];
+  /** Newest first; `repeated` = copies of the same session left out. */
+  charts: { sessions: PlayerDataSession[]; repeated: { HITTING: number; PITCHING: number } };
+  deleted: number;
+}
 export interface DeletedDataPoint {
   id: string;
   section: PlayerDataSection;

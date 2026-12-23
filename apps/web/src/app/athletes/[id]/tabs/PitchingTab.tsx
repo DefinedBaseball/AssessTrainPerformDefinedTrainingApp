@@ -151,7 +151,7 @@ const PITCH_SHORT: Record<string, string> = {
 /** Pitch types whose Max Velo is graded against the fastball age norms. */
 const FASTBALL_TYPES = new Set(['Fastball', 'Sinker']);
 
-function getPitchColor(type: string): string {
+export function getPitchColor(type: string): string {
   return PITCH_COLORS[type] || PITCH_COLORS.Unknown;
 }
 
@@ -237,7 +237,7 @@ function computeArsenal(pitches: TrackmanPitch[]): ArsenalRow[] {
 }
 
 /* ── Interactive Movement Plot — tactical HUD styling (matches spray chart) ── */
-function MovementPlot({
+export function MovementPlot({
   pitches, selected, onSelect, interactive = true,
 }: {
   pitches: TrackmanPitch[];
@@ -446,7 +446,7 @@ function MovementPlot({
 }
 
 /* ── Release Point Plot (fixed grid, handedness-aware) ── */
-function ReleasePointPlot({ pitches, selected, onSelect, width = 380, height = 360, interactive = true }: {
+export function ReleasePointPlot({ pitches, selected, onSelect, width = 380, height = 360, interactive = true }: {
   pitches: TrackmanPitch[];
   selected: TrackmanPitch | null;
   onSelect: (p: TrackmanPitch | null) => void;
@@ -622,7 +622,7 @@ function ReleasePointPlot({ pitches, selected, onSelect, width = 380, height = 3
 }
 
 /* ── Pitch Location Plot (strike zone, interactive) ── */
-function PitchLocationPlot({
+export function PitchLocationPlot({
   pitches, selected, onSelect, interactive = true, zoneAgg = null,
 }: {
   pitches: TrackmanPitch[];

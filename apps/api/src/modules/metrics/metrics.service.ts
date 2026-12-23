@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { LeaderboardsService } from '../leaderboards/leaderboards.service';
 import { cleanPitchFields, describeRange, describeReading, isPossibleReading, withPossible } from '../../common/metric-limits';
+import { trendPointsFor } from '../reports/trend-points';
+import { AcademyService } from '../academy/academy.service';
 
 @Injectable()
 export class MetricsService {
@@ -10,6 +12,7 @@ export class MetricsService {
   constructor(
     private prisma: PrismaService,
     private leaderboardsService: LeaderboardsService,
+    private academy: AcademyService,
   ) {}
 
   async create(data: {
@@ -128,16 +131,12 @@ export class MetricsService {
        and Full Swing-only progress for the Full Swing section, even
        though both vendors store the same metric_type names.
 
-       Special selector `source=REPORT` returns ONLY the per-report
-       aggregated points (`REPORT_<id>`), which is how the Player Summary
-       trend charts read one point per report — seeded / raw-CSV metrics
-       (many fabricated dates) never reach a trend. */
-    const sourceFilter =
-      source === 'REPORT'
-        ? { source: { startsWith: 'REPORT_' } }
-        : source
-          ? { source }
-          : {};
+       Special selector `source=REPORT` returns the trend-chart points
+       built from the player's reports: one per session (each day of an
+       upload, each manual entry) for Hitting / Pitching, one per report for the rest
+       (reports/trend-points) — rows no report holds never reach a trend. */
+    if (source === 'REPORT') return (await this.trendPoints(playerId, [metricType]))[metricType] ?? [];
+    const sourceFilter = source ? { source } : {};
     return this.prisma.metric.findMany({
       where: withPossible({ playerId, metricType, ...sourceFilter }),
       orderBy: { recordedAt: 'asc' },
@@ -151,12 +150,8 @@ export class MetricsService {
    * no points is left out.
    */
   async getProgressDataBatch(playerId: string, metricTypes: string[], source?: string) {
-    const sourceFilter =
-      source === 'REPORT'
-        ? { source: { startsWith: 'REPORT_' } }
-        : source
-          ? { source }
-          : {};
+    if (source === 'REPORT') return this.trendPoints(playerId, metricTypes);
+    const sourceFilter = source ? { source } : {};
     const rows = await this.prisma.metric.findMany({
       where: withPossible({ playerId, metricType: { in: metricTypes }, ...sourceFilter }),
       orderBy: { recordedAt: 'asc' },
@@ -167,6 +162,10 @@ export class MetricsService {
       (out[r.metricType] ||= []).push({ value: r.value, recordedAt: r.recordedAt });
     }
     return out;
+  }
+
+  private async trendPoints(playerId: string, metricTypes: string[]) {
+    return trendPointsFor(this.prisma, playerId, metricTypes, (await this.academy.get()).timeZone);
   }
 
   async getAvailableDates(playerId: string, source: string) {
@@ -260,7 +259,7 @@ export class MetricsService {
     const metrics = await this.prisma.metric.findMany({
       where: withPossible(where),
       orderBy: { recordedAt: 'asc' },
-      select: { id: true, value: true, recordedAt: true, rawData: true },
+      select: { id: true, value: true, recordedAt: true, rawData: true, uploadId: true },
     });
 
     return metrics.map(m => {
@@ -276,6 +275,7 @@ export class MetricsService {
         velocity: m.value,
         recordedAt: m.recordedAt,
         ...pitchData,
+        uploadId: m.uploadId,
       };
     });
   }

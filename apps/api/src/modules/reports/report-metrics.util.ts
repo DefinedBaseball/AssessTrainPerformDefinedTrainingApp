@@ -1,10 +1,11 @@
 /**
- * Report → trend-metric sync.
+ * Report → report-metric sync.
  *
- * The Player Summary trend charts must read ONE point per report (the values
- * the player's profile shows). They do that by reading metrics tagged with a
- * per-report source `REPORT_<id>`. This module produces those points from a
- * saved report:
+ * One set of numbers per report (the values the player's profile shows),
+ * tagged with a per-report source `REPORT_<id>`. The leaderboards and
+ * percentiles rank on these; the trend charts use them for every report type
+ * except Hitting / Pitching, which plot one point per session (trend-points).
+ * This module produces them from a saved report:
  *   1. MANUAL fields (defense assessments, S&C speed, manual batted-ball /
  *      swing numbers) → taken straight from the report content.
  *   2. CSV uploads (Trackman / Blast / Full Swing / VALD) → each upload is
@@ -12,8 +13,7 @@
  *      with hundreds of rows still contributes exactly one trend point.
  *
  * The raw per-pitch / per-swing Metric rows are left untouched (the profile
- * movement / spray plots read them); only the trend charts read the
- * `REPORT_*` points, so the seeded multi-date demo data never reaches a trend.
+ * movement / spray plots read them).
  *
  * Kept NestJS-free so both ReportsService and the backfill script can share
  * it. Metric keys mirror the trend-card keys in
@@ -47,9 +47,9 @@ export function toNum(v: unknown): number | null {
  *
  *  Angles and rates are deliberately NOT in here: a launch angle or a
  *  squared-up rate of 0 is a legitimate reading. */
-const ZERO_MEANS_BLANK = new Set([
+export const ZERO_MEANS_BLANK = new Set([
   'max_exit_velo', 'avg_exit_velo', 'max_bat_speed', 'avg_bat_speed', 'bat_speed',
-  'distance', 'smash_factor', 'fb_max_velo', 'time_to_contact', 'rotational_accel_g',
+  'distance', 'max_distance', 'smash_factor', 'fb_max_velo', 'time_to_contact', 'rotational_accel_g', 'power_output',
   'infield_velo', 'outfield_velo', 'catcher_velo',
   'pop_time', 'exchange_time', 'sprint_60', 'sprint_10',
 ]);
@@ -115,7 +115,7 @@ export const MANUAL_PITCH_TYPES = ['Fastball', 'Sinker', 'Cutter', 'Slider', 'Cu
 const FASTBALL_TYPES = ['Fastball', 'Sinker', 'Cutter'];
 
 /** Upload IDs referenced by a report's `content.csvUploads`. */
-function collectUploadIds(content: any): string[] {
+export function collectUploadIds(content: any): string[] {
   const ids: string[] = [];
   const cu = content?.csvUploads;
   if (cu && typeof cu === 'object') {

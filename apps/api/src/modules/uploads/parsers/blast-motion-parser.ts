@@ -21,6 +21,9 @@ import { isPossibleReading } from '../../../common/metric-limits';
  * Each session emits ONE summary row per metric (mean / max), tagged at the
  * session's most-recent date. The Hitting Snapshot's Blast section reads
  * those summary rows directly — no further aggregation needed downstream.
+ *
+ * A file covering several days also keeps each metric's value per day on its
+ * row (rawData.days), so the trend charts can plot every day (reports/sessions).
  */
 
 const BLAST_IDENTIFIERS = [
@@ -33,6 +36,14 @@ const BLAST_IDENTIFIERS = [
  *  in parens so "Bat Speed (mph)" / "Bat Speed" both match the same key. */
 function normHeader(h: string): string {
   return h.toLowerCase().trim().replace(/\s*\([^)]*\)\s*$/, '').trim();
+}
+
+/** The date as the file shows it. Dates are read as this machine's clock, except
+ *  a plain "2026-12-03", which is midnight UTC. */
+function calendarDay(d: Date): string {
+  if (d.getTime() % 86_400_000 === 0) return d.toISOString().slice(0, 10);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
 export class BlastMotionParser implements VendorParser {
@@ -100,6 +111,8 @@ export class BlastMotionParser implements VendorParser {
     // all numbers in this column". Empty cells parse as NaN and are
     // skipped automatically; everything that parses as a number is in.
     const buckets: Record<string, number[]> = {};
+    /* The day each of those numbers was swung on, in step with `buckets`. */
+    const daysOf: Record<string, string[]> = {};
 
     let lastDate: Date = recordedAt;
     let lastPlayerName = '_blast_upload_';
@@ -123,8 +136,9 @@ export class BlastMotionParser implements VendorParser {
           errors.push({ row: i + 1, message: `Left out: ${csvCol.trim()} ${num} can't be real` });
           continue;
         }
-        if (!buckets[target]) buckets[target] = [];
+        if (!buckets[target]) { buckets[target] = []; daysOf[target] = []; }
         buckets[target].push(num);
+        daysOf[target].push(calendarDay(rowDate));
       }
     }
 
@@ -133,14 +147,20 @@ export class BlastMotionParser implements VendorParser {
        across every swing); everything else is the per-session mean. */
     const round2 = (n: number) => Math.round(n * 100) / 100;
     const mean = (arr: number[]) => arr.reduce((s, n) => s + n, 0) / arr.length;
+    const manyDays = new Set(Object.values(daysOf).flat()).size > 1;
     const push = (metricType: string, value: number, unit: string) => {
+      const from = metricType === 'max_bat_speed' || metricType === 'avg_bat_speed' ? 'bat_speed_raw' : metricType;
+      const byDay = new Map<string, number[]>();
+      if (manyDays) buckets[from].forEach((v, i) => byDay.set(daysOf[from][i], [...(byDay.get(daysOf[from][i]) ?? []), v]));
+      const days = [...byDay].sort(([a], [b]) => a.localeCompare(b))
+        .map(([day, v]) => ({ day, value: round2(metricType === 'max_bat_speed' ? Math.max(...v) : mean(v)) }));
       success.push({
         playerName: lastPlayerName,
         metricType,
         value: round2(value),
         unit,
         recordedAt: lastDate,
-        rawData: { type: 'session_summary' },
+        rawData: days.length ? { type: 'session_summary', days } : { type: 'session_summary' },
       });
     };
 

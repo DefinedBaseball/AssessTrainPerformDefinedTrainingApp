@@ -317,13 +317,15 @@ function QuadrantZone({ zone, stat, tone, corner }: {
    StrikeZoneDamageView — self-contained widget
    ─────────────────────────────────────────────────────────────────────────── */
 export function StrikeZoneDamageView({
-  playerId, refreshKey, reportUploadIds, onEmptyChange,
+  playerId, refreshKey, reportUploadIds, range, onEmptyChange,
 }: {
   playerId: string;
   refreshKey?: number;
   /** Same semantics as SprayChartView: `undefined` = all uploads,
    *  `[]` = the active report has none (skip the fetch entirely). */
   reportUploadIds?: string[];
+  /** Only readings in this window (ISO): one day of a file that covers many. */
+  range?: { from: string; to: string };
   /** Fires with `true` once we know there is no zone data to show, so the
    *  host can hide its section chrome instead of framing an empty grid. */
   onEmptyChange?: (empty: boolean) => void;
@@ -344,7 +346,7 @@ export function StrikeZoneDamageView({
       : api.getSessionData(
           playerId, 'HITTRAX',
           ['strike_zone', 'max_exit_velo', 'launch_angle'],
-          { uploadIds: ids },
+          { uploadIds: ids, ...range },
         ).catch(() => [] as any[])
     ).then((rows: any[]) => {
       if (cancelled) return;
@@ -353,7 +355,7 @@ export function StrikeZoneDamageView({
     });
 
     return () => { cancelled = true; };
-  }, [playerId, refreshKey, reportUploadIds]);
+  }, [playerId, refreshKey, reportUploadIds, range]);
 
   const byZone = useMemo(() => {
     const m = new Map<number, ZoneStat>();

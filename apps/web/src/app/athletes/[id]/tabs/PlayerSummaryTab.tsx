@@ -4,6 +4,8 @@ import { rem } from '@/lib/rem';
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import * as api from '@/lib/api';
+import type { ProgressPoint } from '@/lib/api';
+import { tzDayKey } from '@/lib/academy';
 import {
   XAxis, YAxis, CartesianGrid, Tooltip,
   ResponsiveContainer,
@@ -103,47 +105,41 @@ const DOMAIN_ORDER: CompareDomain[] = [
 
 /* ═══════════════════════════════════════════
    Modular metric trend — picks a metric from
-   progressData and renders historical averages
-   per report date as a smooth area chart.
+   progressData and renders it as a smooth area
+   chart, one dot per session.
    ═══════════════════════════════════════════ */
 
-interface TrendPoint { label: string; value: number }
+interface TrendPoint {
+  label: string;
+  value: number;
+  /** The tooltip's first line: the full date + what the session was. */
+  title?: string;
+}
 
-/** Bin a metric's raw progress points into one daily average so the line
- *  reads as historical session averages rather than every individual rep.
- *  Falls back to the most-recent N points so the X-axis stays scannable. */
 /** progressData / topMetrics key the weigh-ins are merged under. */
 const WEIGHT_TREND_KEY = 'body_weight_lbs';
 
-function buildTrendPoints(raw: { value: number; recordedAt: string }[] | undefined, max = 12): TrendPoint[] {
-  if (!raw || raw.length === 0) return [];
-  /* Points group by the viewer's LOCAL day. A plain "YYYY-MM-DD" (weigh-ins)
-     is already a local day; a timestamp (report metrics) uses its local
-     date. Labels parse the day as local too -- new Date("YYYY-MM-DD") is
-     UTC midnight, which shows the day before anywhere west of UTC. */
-  const localDay = (at: string) => {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(at)) return at;
-    const t = new Date(at);
-    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
-  };
-  const byDay: Record<string, { sum: number; count: number }> = {};
-  for (const d of raw) {
-    const day = localDay(d.recordedAt);
-    const cur = byDay[day] ?? { sum: 0, count: 0 };
-    cur.sum += d.value;
-    cur.count += 1;
-    byDay[day] = cur;
-  }
-  return Object.entries(byDay)
-    .sort(([a], [b]) => a.localeCompare(b))
+/** A metric's points as chart dots: ONE PER SESSION (two uploads on one day
+ *  are two dots), oldest first, the newest `max` of them. Each sits on its
+ *  day in the academy's time zone -- the same date the report's Session list
+ *  shows. A plain "YYYY-MM-DD" (a manual entry, a weigh-in) is already a day;
+ *  labels parse it as local, since new Date("YYYY-MM-DD") is UTC midnight,
+ *  which reads as the day before anywhere west of UTC. */
+function buildTrendPoints(raw: ProgressPoint[] | undefined, max = 40): TrendPoint[] {
+  return (raw ?? [])
+    .map((p) => ({ ...p, day: /^\d{4}-\d{2}-\d{2}$/.test(p.recordedAt) ? p.recordedAt : tzDayKey(new Date(p.recordedAt)) }))
+    .sort((a, b) => a.day.localeCompare(b.day) || a.recordedAt.localeCompare(b.recordedAt))
     .slice(-max)
-    .map(([day, agg]) => {
-      const [y, m, dd] = day.split('-').map(Number);
+    .map((p) => {
+      const [y, m, d] = p.day.split('-').map(Number);
+      const date = new Date(y, m - 1, d);
+      const long = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
       return {
-        label: new Date(y, m - 1, dd).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        label: date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+        title: p.from ? `${long} · ${p.from}` : long,
         /* Three places, so a 0.157 s Time to Contact isn't shown as 0.160;
            each chart rounds for display (TrendCardSpec.decimals). */
-        value: Math.round((agg.sum / agg.count) * 1000) / 1000,
+        value: Math.round(p.value * 1000) / 1000,
       };
     });
 }
@@ -156,7 +152,7 @@ function buildTrendPoints(raw: { value: number; recordedAt: string }[] | undefin
 function TrendChart({
   data, unit, accent = '#60A5FA', decimals = 1,
 }: {
-  data: { label: string; value: number }[];
+  data: TrendPoint[];
   /** Decimal places the metric reads in (Time to Contact needs 3). */
   decimals?: number;
   unit: string;
@@ -223,6 +219,8 @@ function TrendChart({
             fontSize: rem(12),
             color: tk.tooltipText,
           }}
+          separator=""
+          labelFormatter={(label, items) => items?.[0]?.payload?.title ?? label}
           formatter={(v: any) => [`${typeof v === 'number' ? +v.toFixed(decimals) : v} ${unit}`, '']}
         />
         <Area
@@ -231,7 +229,7 @@ function TrendChart({
           stroke={accent}
           strokeWidth={2.5}
           fill="url(#trendAreaGrad)"
-          dot={{ r: 4, fill: accent, strokeWidth: 0 }}
+          dot={{ r: data.length > 20 ? 2.5 : 4, fill: accent, strokeWidth: 0 }}
           activeDot={{ r: 6, fill: accent, stroke: '#fff', strokeWidth: 2 }}
         />
       </AreaChart>
@@ -1295,7 +1293,7 @@ interface TrendCategory {
  *  (one per `TrendCardSpec`) live as dark-grey inner cards. */
 function getTrendCategoriesForPlayer(
   player: { positions?: string | null },
-  _progressData: Record<string, { value: number; recordedAt: string }[]>,
+  _progressData: Record<string, ProgressPoint[]>,
 ): TrendCategory[] {
   const positions = (player.positions || '')
     .split(',').map((p) => p.trim()).filter(Boolean);
@@ -1335,7 +1333,7 @@ function getTrendCategoriesForPlayer(
   if (isPitcher) {
     /* Trackman's parser emits aggregate keys (fb_max_velo, spin_rate,
        h_break, v_break …) rather than per-pitch-type keys, so the trend
-       cards track those directly — one point per report. */
+       cards track those directly — one point per session. */
     categories.push({
       label: 'Pitching',
       accent: '#F59E0B',
@@ -1389,7 +1387,7 @@ function TrendsSection({
   visibleTabKeys,
 }: {
   player: { positions?: string | null };
-  progressData: Record<string, { value: number; recordedAt: string }[]>;
+  progressData: Record<string, ProgressPoint[]>;
   topMetrics: Record<string, { value: number; unit: string; recordedAt: string }>;
   /** Position tabs the coach has on; a hidden position's group is left out
    *  (Weight always shows). */
@@ -1645,7 +1643,7 @@ function SectionTrendCard({ sectionKey, label, charts, sideBySide, canEdit, onPi
   sideBySide: boolean;
   canEdit: boolean;
   onPick: (keys: string[]) => void;
-  progressData: Record<string, { value: number; recordedAt: string }[]>;
+  progressData: Record<string, ProgressPoint[]>;
   topMetrics: Record<string, { value: number; unit: string; recordedAt: string }>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -1864,7 +1862,7 @@ export function PlayerSummaryTab({
   }, [player?.id]);
 
   const pitchProgressData = useMemo(() => {
-    if (pitchHistory.length === 0) return {} as Record<string, { value: number; recordedAt: string }[]>;
+    if (pitchHistory.length === 0) return {} as Record<string, ProgressPoint[]>;
     /** TrackmanPitch.pitchType → key prefix used by TREND_DOMAINS. */
     const TYPE_TO_PREFIX: Record<string, string> = {
       Fastball:  'fastball',
@@ -1903,7 +1901,7 @@ export function PlayerSummaryTab({
       if (p.spinRate != null) b.spins.push(p.spinRate);
     }
     const avg = (arr: number[]) => arr.reduce((s, n) => s + n, 0) / arr.length;
-    const out: Record<string, { value: number; recordedAt: string }[]> = {};
+    const out: Record<string, ProgressPoint[]> = {};
     byTypeDay.forEach((dayMap, prefix) => {
       const days = [...dayMap.values()].sort((a, b) => a.day.localeCompare(b.day));
       const max = (k: keyof DayBucket, days: DayBucket[]) =>
@@ -1951,7 +1949,7 @@ export function PlayerSummaryTab({
     return () => { cancelled = true; window.removeEventListener(WEIGHT_CHANGED_EVENT, onChange); };
   }, [player.id]);
 
-  const mergedProgressData = useMemo((): Record<string, { value: number; recordedAt: string }[]> => ({
+  const mergedProgressData = useMemo((): Record<string, ProgressPoint[]> => ({
     ...progressData,
     ...pitchProgressData,
     [WEIGHT_TREND_KEY]: weighIns.map((w) => ({ value: w.weightLbs, recordedAt: w.recordedOn })),

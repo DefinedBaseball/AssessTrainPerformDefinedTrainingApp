@@ -133,7 +133,7 @@ const RIGHT = GUTTER;           // Avg EV readouts live in here
 const PAD_Y = 8;
 
 export function PointOfImpactView({
-  playerId, refreshKey, hittraxUploadIds, poiUploadIds, onEmptyChange,
+  playerId, refreshKey, hittraxUploadIds, poiUploadIds, range, onEmptyChange,
 }: {
   playerId: string;
   refreshKey?: number;
@@ -141,6 +141,8 @@ export function PointOfImpactView({
   hittraxUploadIds: string[];
   /** The report's older "HitTrax POI" card upload ids. */
   poiUploadIds: string[];
+  /** Only readings in this window (ISO): one day of a file that covers many. */
+  range?: { from: string; to: string };
   /** `true` while loading or when there is nothing to plot, so the host
    *  can keep its bubble hidden until there is a chart to frame (no flash
    *  of an empty column on reports without POI). */
@@ -164,7 +166,7 @@ export function PointOfImpactView({
     }
     setLoading(true);
     const read = (source: string, key: string) => (key
-      ? api.getSessionData(playerId, source, ['poi_depth'], { uploadIds: key.split(',') }).catch(() => [] as any[])
+      ? api.getSessionData(playerId, source, ['poi_depth'], { uploadIds: key.split(','), ...range }).catch(() => [] as any[])
       : Promise.resolve([] as any[]));
     Promise.all([read('HITTRAX', htKey), read('HITTRAX_POI', poiKey)]).then(([fromHitTrax, fromPoiCard]) => {
       if (cancelled) return;
@@ -174,7 +176,7 @@ export function PointOfImpactView({
       setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [playerId, refreshKey, htKey, poiKey]);
+  }, [playerId, refreshKey, htKey, poiKey, range]);
 
   const isEmpty = loading || swings.length === 0;
   useEffect(() => { onEmptyChange?.(isEmpty); }, [isEmpty, onEmptyChange]);

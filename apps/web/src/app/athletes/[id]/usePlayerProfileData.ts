@@ -17,13 +17,13 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import * as api from '@/lib/api';
-import type { Metric, Player, Video } from '@/lib/api';
+import type { Metric, Player, ProgressPoint, Video } from '@/lib/api';
 import type { ReportSummary } from './helpers';
 import { setGradingAthlete } from '@/lib/age-norms';
 
-/* Metric keys the trend charts plot. Fetched with source 'REPORT' so each
-   report contributes exactly one point and seeded / raw-CSV rows never
-   reach a trend line. */
+/* Metric keys the trend charts plot. Fetched with source 'REPORT': one point
+   per session (upload or manual entry) for Hitting / Pitching, one per
+   report for the rest; rows no report holds never reach a trend line. */
 export const PROGRESS_METRICS = [
   // Hitting
   'max_exit_velo', 'max_bat_speed', 'avg_exit_velo', 'avg_bat_speed',
@@ -45,7 +45,7 @@ export const PROGRESS_METRICS = [
 export interface PlayerProfileData {
   player: (Player & { metrics: Metric[] }) | null;
   topMetrics: Record<string, { value: number; unit: string; recordedAt: string }>;
-  progressData: Record<string, { value: number; recordedAt: string }[]>;
+  progressData: Record<string, ProgressPoint[]>;
   videos: Video[];
   /** Refetch just the videos — see the note on the implementation. */
   refreshVideos?: () => Promise<void>;
@@ -124,7 +124,7 @@ export function usePlayerProfileData(
       setVideos(vids);
       setReports(reps as ReportSummary[]);
       setColleges(colls);
-      const pd: Record<string, { value: number; recordedAt: string }[]> = {};
+      const pd: Record<string, ProgressPoint[]> = {};
       for (const [mt, data] of Object.entries(progress)) { if (data?.length) pd[mt] = data; }
       setProgressData(pd);
       setLoading(false);

@@ -10,7 +10,10 @@
    EXISTING report, and the result is merged into that report's content
    server-side, so nothing else on the report (notes, attached videos) can
    be overwritten by this save. The report's metrics re-sync on the server
-   exactly as they did when the modal saved. */
+   exactly as they did when the modal saved.
+
+   Typed numbers are separate: each card's Manual Entry has its own date and
+   Save (ManualEntryForm), and every save is kept as its own dated entry. */
 
 import type React from 'react';
 import { useEffect, useMemo, useState } from 'react';
@@ -22,16 +25,14 @@ import rs from '@/components/assessment/report-form.module.css';
 import styles from './page.module.css';
 import {
   type CsvSlot, REPORT_CSV_SLOTS, type UploadResult, type ExistingFile, type ExistingUpload,
-  dedupeFiles, existingFilesOf, CsvUploadCard, ManualMetricBubbles, visibleSlots,
+  dedupeFiles, existingFilesOf, CsvUploadCard, visibleSlots,
 } from './report-uploads';
 import {
-  type ManualBattedBall, getManualBattedBall,
-  type ManualSwingMetrics, getManualSwingMetrics,
-  MANUAL_BATTED_BALL_FIELDS, MANUAL_SWING_METRIC_FIELDS,
-  MANUAL_PITCH_TYPES, type ManualPitchMax, getManualPitchMax,
-  type ManualHitTrax, getManualHitTrax, MANUAL_HITTRAX_FIELDS,
+  MANUAL_BATTED_BALL_FIELDS, MANUAL_SWING_METRIC_FIELDS, MANUAL_HITTRAX_FIELDS, MANUAL_PITCH_TYPES,
+  type ManualKind, type ManualEntryView, manualEntriesOf,
 } from './helpers';
-import { tzOpt } from '@/lib/academy';
+import { type EntryDraft, type EntryField, ManualEntryForm, draftHasNumbers, entryDay } from './ManualEntryForm';
+import { tzDayKey, tzOpt } from '@/lib/academy';
 
 const SOURCE_BY_VENDOR: Record<string, string> = {
   'Blast Motion': 'BLAST_MOTION', 'Full Swing': 'FULL_SWING', 'HitTrax': 'HITTRAX', 'HitTrax POI': 'HITTRAX_POI',
@@ -39,20 +40,16 @@ const SOURCE_BY_VENDOR: Record<string, string> = {
   'Custom': 'AUTO_DETECT',
 };
 
-const EMPTY_SWING: ManualSwingMetrics = {
-  max_bat_speed: null, avg_bat_speed: null,
-  attack_angle: null, plane_angle: null,
-  time_to_contact: null, on_plane_efficiency: null,
-  connection_at_contact: null, rotational_acceleration: null, rotational_accel_g: null,
-  plane_score: null, connection_score: null, rotation_score: null,
-  early_connection: null, connection_at_impact: null,
+/* The cards a coach can type numbers into: the Hitting devices, and
+   Pitching's Max Velo per pitch type (shown under the TrackMan cards). */
+const MANUAL_CARDS: Record<ManualKind, { name: string; fields: EntryField[] }> = {
+  blast: { name: 'Blast Motion', fields: MANUAL_SWING_METRIC_FIELDS },
+  fullswing: { name: 'Full Swing', fields: MANUAL_BATTED_BALL_FIELDS },
+  hittrax: { name: 'HitTrax', fields: MANUAL_HITTRAX_FIELDS },
+  trackman: { name: 'TrackMan', fields: MANUAL_PITCH_TYPES.map(t => ({ key: t.key, label: `${t.label} Max`, unit: 'mph' })) },
 };
-/* Pitching's manual Max Velo boxes, one per pitch type. */
-const PITCH_MAX_FIELDS = MANUAL_PITCH_TYPES.map(t => ({ key: t.key, label: `${t.label} Max`, unit: 'mph' }));
-const emptyHitTrax = (): ManualHitTrax =>
-  Object.fromEntries(MANUAL_HITTRAX_FIELDS.map(f => [f.key, null])) as ManualHitTrax;
-const emptyBattedBall = (): ManualBattedBall =>
-  Object.fromEntries(MANUAL_BATTED_BALL_FIELDS.map(f => [f.key, null])) as ManualBattedBall;
+const HITTING_KINDS: ManualKind[] = ['blast', 'fullswing', 'hittrax'];
+const isHittingKind = (key: string): key is ManualKind => (HITTING_KINDS as string[]).includes(key);
 
 function parseContent(raw: string | null | undefined): Record<string, any> {
   if (!raw) return {};
@@ -97,43 +94,48 @@ export function ReportUploadsDialog({
      (the At-Bat block has to be cleared when its file is removed). */
   const [initialExisting, setInitialExisting] = useState<Record<string, ExistingUpload>>({});
   const [manualMode, setManualMode] = useState<Record<string, boolean>>({});
-  const [manualSwing, setManualSwing] = useState<ManualSwingMetrics>(EMPTY_SWING);
-  const [manualBb, setManualBb] = useState<ManualBattedBall>(emptyBattedBall);
-  const [manualPitch, setManualPitch] = useState<ManualPitchMax>(() => getManualPitchMax(null));
-  const [manualHt, setManualHt] = useState<ManualHitTrax>(emptyHitTrax);
+  /* The report as the entry routes last returned it (its dated entries), and
+     what's typed on each card but not saved. */
+  const [entryReport, setEntryReport] = useState<ReportSummary | null>(null);
+  const [drafts, setDrafts] = useState<Partial<Record<ManualKind, EntryDraft>>>({});
+  const [entryBusy, setEntryBusy] = useState<ManualKind | null>(null);
+  const [entryMsg, setEntryMsg] = useState<Partial<Record<ManualKind, { ok: boolean; text: string }>>>({});
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
-  /* Seed every piece of state from the fresh read, exactly as the modal
-     did in edit mode. Manual mode only comes back ON when the report
-     carries the explicit manualEntryModes marker. */
+  const today = tzDayKey(new Date());
+  const reportDay = tzDayKey(new Date(report.createdAt));
+  const entriesFor = (kind: ManualKind) => manualEntriesOf(entryReport as any, kind, reportDay);
+  const blankDraft = (): EntryDraft => ({ id: null, date: today, values: {} });
+
+  /* Seed from the fresh read. A card opens on Manual only when typed numbers
+     are all it has -- with files on it, it opens on the files. */
   useEffect(() => {
     if (!fresh) return;
     const c = parseContent(fresh.content);
     const uploads = (c.csvUploads && typeof c.csvUploads === 'object') ? { ...c.csvUploads } : {};
     setExisting(uploads);
     setInitialExisting(uploads);
+    setEntryReport(fresh);
     if (isHitting) {
-      const m = c?.manualEntryModes || {};
-      setManualMode({
-        ...(m.fullswing ? { fullswing: true } : {}),
-        ...(m.blast ? { blast: true } : {}),
-        ...(m.hittrax ? { hittrax: true } : {}),
-      });
-      setManualHt(getManualHitTrax(fresh as any));
-      setManualSwing(getManualSwingMetrics(fresh as any));
-      setManualBb(getManualBattedBall(fresh as any));
+      const day = tzDayKey(new Date(fresh.createdAt));
+      setManualMode(Object.fromEntries(HITTING_KINDS
+        .filter(k => manualEntriesOf(fresh as any, k, day).length > 0 && !existingFilesOf(uploads[k] || null).some(f => f.uploadId))
+        .map(k => [k, true])));
     }
-    if (isPitching) setManualPitch(getManualPitchMax(fresh as any));
-  }, [fresh, isHitting, isPitching]);
+  }, [fresh, isHitting]);
+
+  /** Typed, not saved, and on screen (a card switched back to files isn't). */
+  const openDrafts = (Object.keys(drafts) as ManualKind[])
+    .filter(k => (k === 'trackman' ? isPitching : !!manualMode[k]) && draftHasNumbers(drafts[k]));
 
   const stagedCount = useMemo(
     () => Object.values(csvFiles).reduce((n, arr) => n + (arr?.length || 0), 0),
     [csvFiles],
   );
-  const dirty = touched || stagedCount > 0;
+  const dirty = touched || stagedCount > 0 || openDrafts.length > 0;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -193,8 +195,62 @@ export function ReportUploadsDialog({
     });
   };
 
+  /* ── Manual entries ── */
+  const setDraft = (kind: ManualKind, d: EntryDraft) => {
+    setDrafts(prev => ({ ...prev, [kind]: d }));
+    setEntryMsg(prev => ({ ...prev, [kind]: undefined }));
+  };
+  /** Save one card's typed numbers as a dated entry. False when refused. */
+  const saveEntry = async (kind: ManualKind): Promise<boolean> => {
+    const d = drafts[kind];
+    if (!d || !draftHasNumbers(d)) return true;
+    setEntryBusy(kind);
+    try {
+      const res = await api.saveManualEntry(report.id, { ...(d.id ? { id: d.id } : {}), kind, date: d.date, values: d.values });
+      setEntryReport(res.report);
+      setDrafts(prev => ({ ...prev, [kind]: undefined }));
+      setEntryMsg(prev => ({ ...prev, [kind]: { ok: true, text: `Saved for ${entryDay(d.date)}.` } }));
+      return true;
+    } catch (err: any) {
+      setEntryMsg(prev => ({ ...prev, [kind]: { ok: false, text: err?.message || 'Could not save this entry.' } }));
+      return false;
+    } finally {
+      setEntryBusy(null);
+    }
+  };
+  const removeEntry = async (kind: ManualKind, e: ManualEntryView) => {
+    setEntryBusy(kind);
+    try {
+      await api.deletePlayerDataPoint(player.id, { kind: 'entry', reportId: report.id, entryId: e.id, ...(e.undated ? { of: kind } : {}) });
+      setEntryReport(await api.getReport(report.id));
+      if (drafts[kind]?.id === e.id) setDrafts(prev => ({ ...prev, [kind]: undefined }));
+      setEntryMsg(prev => ({ ...prev, [kind]: { ok: true, text: `Removed ${entryDay(e.date)}. It can be restored from Data → Player Data for 30 days.` } }));
+      onSaved();
+    } catch (err: any) {
+      setEntryMsg(prev => ({ ...prev, [kind]: { ok: false, text: err?.message || 'Could not remove this entry.' } }));
+    } finally {
+      setEntryBusy(null);
+    }
+  };
+  const manualForm = (kind: ManualKind) => (
+    <ManualEntryForm
+      name={MANUAL_CARDS[kind].name}
+      fields={MANUAL_CARDS[kind].fields}
+      draft={drafts[kind] ?? blankDraft()}
+      today={today}
+      entries={entriesFor(kind)}
+      saving={saving || entryBusy === kind}
+      message={entryMsg[kind] ?? null}
+      onDraft={d => setDraft(kind, d)}
+      onSave={() => { void saveEntry(kind).then(ok => { if (ok) onSaved(); }); }}
+      onCancelEdit={() => setDrafts(prev => ({ ...prev, [kind]: undefined }))}
+      onRemove={e => void removeEntry(kind, e)}
+    />
+  );
+
   /* ── Save ──
-     Upload every staged file, then merge the outcome into the report in
+     Numbers typed on a card but not saved there are saved first, on the date
+     shown. Then: upload every staged file, then merge the outcome into the report in
      one server-side write. A slot whose upload FAILS keeps its previously
      saved files and keeps the failed files staged, so Save can simply be
      pressed again; the slots that succeeded are saved either way. (The
@@ -206,6 +262,8 @@ export function ReportUploadsDialog({
     const merged: Record<string, any> = { ...existing };
     let atBatData: any = null;
     let failures = 0;
+    let entryFailures = 0;
+    for (const kind of openDrafts) if (!(await saveEntry(kind))) entryFailures++;
     const stillStaged: Record<string, File[]> = {};
 
     for (const slot of slots) {
@@ -265,24 +323,17 @@ export function ReportUploadsDialog({
       if (atBatData) set.atBatAssessment = atBatData;
       else if (!merged.atbat && initialExisting.atbat) set.atBatAssessment = null;
 
-      set.manualBattedBall = manualMode.fullswing ? { ...manualBb } : emptyBattedBall();
-      set.manualSwingMetrics = manualMode.blast ? { ...manualSwing } : { ...EMPTY_SWING };
-      set.manualHitTrax = manualMode.hittrax ? { ...manualHt } : emptyHitTrax();
-      set.manualEntryModes = { fullswing: !!manualMode.fullswing, blast: !!manualMode.blast, hittrax: !!manualMode.hittrax };
-    }
-    if (isPitching) {
-      const typed = Object.fromEntries(Object.entries(manualPitch).filter(([, v]) => v != null && v > 0));
-      set.manualPitchMax = Object.keys(typed).length ? typed : null;
     }
 
     try {
-      await api.mergeReportContent(report.id, { set });
+      if (touched || stagedCount > 0) await api.mergeReportContent(report.id, { set });
       setExisting(merged);
       setInitialExisting(merged);
       setCsvFiles(stillStaged);
       setTouched(false);
       onSaved();
-      if (failures === 0) onClose();
+      if (failures === 0 && entryFailures === 0) onClose();
+      else if (failures === 0) setSaveError('Some typed numbers weren’t saved — see the message on that card.');
       else setSaveError(`${failures === 1 ? 'One upload' : `${failures} uploads`} failed. Everything else was saved — fix or remove the failed file and press Save again.`);
     } catch (err: any) {
       setSaveError(err?.message || 'Could not save to the report.');
@@ -328,27 +379,8 @@ export function ReportUploadsDialog({
                 {visibleSlots(slots, initialExisting).map(slot => {
                   /* Hitting's Blast, Full Swing and HitTrax cards offer
                      Manual Entry. */
-                  const supportsManual = isHitting && (slot.key === 'blast' || slot.key === 'fullswing' || slot.key === 'hittrax');
-                  const isManual = supportsManual && !!manualMode[slot.key];
-                  const setSw = (key: keyof ManualSwingMetrics, raw: string) => {
-                    setTouched(true);
-                    setManualSwing(prev => ({ ...prev, [key]: raw === '' ? null : (Number.isFinite(Number(raw)) ? Number(raw) : prev[key]) }));
-                  };
-                  const setBb = (key: keyof ManualBattedBall, raw: string) => {
-                    setTouched(true);
-                    setManualBb(prev => ({ ...prev, [key]: raw === '' ? null : (Number.isFinite(Number(raw)) ? Number(raw) : prev[key]) }));
-                  };
-                  const setHt = (key: keyof ManualHitTrax, raw: string) => {
-                    setTouched(true);
-                    setManualHt(prev => ({ ...prev, [key]: raw === '' ? null : (Number.isFinite(Number(raw)) ? Number(raw) : prev[key]) }));
-                  };
-                  const manualNode = isManual
-                    ? (slot.key === 'blast'
-                        ? <ManualMetricBubbles fields={MANUAL_SWING_METRIC_FIELDS} values={manualSwing} onChange={setSw} />
-                        : slot.key === 'hittrax'
-                          ? <ManualMetricBubbles fields={MANUAL_HITTRAX_FIELDS} values={manualHt} onChange={setHt} />
-                          : <ManualMetricBubbles fields={MANUAL_BATTED_BALL_FIELDS} values={manualBb} onChange={setBb} />)
-                    : undefined;
+                  const kind = isHitting && isHittingKind(slot.key) ? slot.key : null;
+                  const isManual = !!kind && !!manualMode[slot.key];
                   return (
                     <CsvUploadCard
                       key={slot.key}
@@ -360,10 +392,11 @@ export function ReportUploadsDialog({
                       onRemoveFile={idx => handleRemoveStaged(slot, idx)}
                       onRemoveExistingFile={id => handleRemoveExisting(slot, id)}
                       manualMode={isManual}
-                      onToggleManual={supportsManual
-                        ? () => { setTouched(true); setManualMode(prev => ({ ...prev, [slot.key]: !prev[slot.key] })); }
+                      manualCount={kind ? entriesFor(kind).length : 0}
+                      onToggleManual={kind
+                        ? () => setManualMode(prev => ({ ...prev, [slot.key]: !prev[slot.key] }))
                         : undefined}
-                      manualNode={manualNode}
+                      manualNode={isManual ? manualForm(kind!) : undefined}
                     />
                   );
                 })}
@@ -378,16 +411,9 @@ export function ReportUploadsDialog({
                     <span className={rs.sectionTitle}>Manual Max Velo</span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '0 0 8px' }}>
-                    Optional. A number here is used when it&rsquo;s higher than the uploaded file&rsquo;s best for that pitch.
+                    Optional. Pick the date and save — each save is kept as its own entry. The report uses a number here when it&rsquo;s higher than the uploaded files&rsquo; best for that pitch.
                   </div>
-                  <ManualMetricBubbles
-                    fields={PITCH_MAX_FIELDS}
-                    values={manualPitch}
-                    onChange={(key, raw) => {
-                      setTouched(true);
-                      setManualPitch(prev => ({ ...prev, [key]: raw === '' ? null : (Number.isFinite(Number(raw)) ? Number(raw) : prev[key]) }));
-                    }}
-                  />
+                  {manualForm('trackman')}
                 </div>
               )}
             </div>

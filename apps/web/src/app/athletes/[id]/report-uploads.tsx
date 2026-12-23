@@ -115,7 +115,7 @@ export function existingFilesOf(entry: ExistingUpload | null): ExistingFile[] {
 
 export function CsvUploadCard({
   slot, files, uploadResult, existingUpload, onSelect, onRemoveFile, onRemoveExistingFile,
-  manualMode, onToggleManual, manualNode,
+  manualMode, onToggleManual, manualNode, manualCount = 0,
 }: {
   slot: CsvSlot; files: File[]; uploadResult: UploadResult | null;
   existingUpload?: ExistingUpload | null;
@@ -126,6 +126,8 @@ export function CsvUploadCard({
   manualMode?: boolean;
   onToggleManual?: () => void;
   manualNode?: React.ReactNode;
+  /** Saved manual entries, shown on the button while the card is on files. */
+  manualCount?: number;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const supportsManual = !!onToggleManual;
@@ -179,7 +181,7 @@ export function CsvUploadCard({
                 cursor: 'pointer',
               }}
             >
-              {manualMode ? '✓ Manual' : 'Manual Entry'}
+              {manualMode ? '✓ Manual' : `Manual Entry${manualCount ? ` (${manualCount})` : ''}`}
             </button>
           )}
           <span className={rs.csvVendorBadge}>{slot.vendor}</span>

@@ -15,15 +15,19 @@
                     it back from the capture's kept CSV.
      Full Swing     one swing (its rows carry the CSV row as rawData).
      Blast Motion   one CSV set (the parser keeps set averages only).
-     Typed          a report's typed block (HitTrax / Full Swing / Blast
-                    typed numbers, typed max velo, a defense snapshot ...).
+     Manual entry   one dated save of typed numbers on a Hitting / Pitching
+                    report (HitTrax / Full Swing / Blast / max velos).
+     Typed          a report's undated typed block (those numbers from before
+                    entries had dates, a defense snapshot ...).
      Throws         one typed attempt or one CSV reading of a throw box
                     (pop time, exchange, velocity ...).
      MOVE           one catch.
    ───────────────────────────────────────────────────────────────────────── */
 import { FIELDS, at as pathAt, typedNumber } from '../reports/typed-limits';
+import { LEGACY_ID, MANUAL_KINDS, ManualEntry, ManualKind, entriesOf, entryFields, manualKind, removeEntry, restoreEntry } from '../reports/manual-entries';
 import { cleanPitchFields, isPossibleReading, describeReading } from '../../common/metric-limits';
 import { metricLabel } from '../analytics/player-data';
+import { randomUUID } from 'crypto';
 
 export type Section = 'PITCHING' | 'HITTING' | 'CATCHING' | 'INFIELD' | 'OUTFIELD' | 'SPEED' | 'OTHER';
 export type Cell = string | number | null;
@@ -43,6 +47,8 @@ export interface PointVideo {
 export type PointRef =
   | { kind: 'metrics'; ids: string[] }
   | { kind: 'typed'; reportId: string; block: string; check: string }
+  /** A dated manual entry ('legacy' + `of`: that device's undated numbers). */
+  | { kind: 'entry'; reportId: string; entryId: string; of?: ManualKind }
   | { kind: 'box'; reportId: string; path: string; list: 'attempts' | 'csvAttempts'; index: number; value: number }
   | { kind: 'move'; reportId: string; sessionId: string; catchId: string }
   | { kind: 'armThrow'; reportId: string; root: 'infieldAssessment' | 'outfieldAssessment'; index: number; value: number };
@@ -171,7 +177,7 @@ function inOrder(cells: Record<string, Cell>, order: string[]): Record<string, C
   return out;
 }
 
-function reportOf(ctx: BuildCtx, uploadId: string | null) {
+export function reportOf(ctx: BuildCtx, uploadId: string | null) {
   const u = uploadId ? ctx.uploads.get(uploadId) : undefined;
   return {
     report: u?.reportId ? { id: u.reportId, title: u.reportTitle } : null,
@@ -196,9 +202,13 @@ const TM_COLUMNS: [string, string][] = [
 ];
 const TM_LABEL = new Map(TM_COLUMNS);
 const TM_SKIP = new Set(['pdfSource', 'pdfPerPitch']);
+/** A PDF's pitch table has no location column. The report's Location chart is
+ *  read for the Pitching tab's plot, but which pitch of a run each dot belongs
+ *  to isn't certain -- so a PDF pitch lists its metrics only. */
+const TM_PDF_BLANK = new Set(['plateLocHeight', 'plateLocSide']);
 
 /** A pitch made up from a PDF's summary table (no per-pitch table in it). */
-const isEstimatedPitch = (raw: Record<string, any> | null) => !!raw?.pdfSource && !raw?.pdfPerPitch;
+export const isEstimatedPitch = (raw: Record<string, any> | null) => !!raw?.pdfSource && !raw?.pdfPerPitch;
 
 const AGG_COLUMNS: [string, string][] = [
   ['fb_max_velo', 'FB Max'], ['fb_avg_velo', 'FB Avg'], ['spin_rate', 'Spin'], ['h_break', 'H Break'],
@@ -254,7 +264,7 @@ function trackmanTables(rows: MetricRow[], ctx: BuildCtx): Table[] {
       for (const r of real) {
         const raw = parseObj(r.rawData) ?? {};
         const cells: Record<string, Cell> = {};
-        for (const [k, label] of TM_COLUMNS) cells[label] = cellValue(raw[k]);
+        for (const [k, label] of TM_COLUMNS) cells[label] = raw.pdfSource && TM_PDF_BLANK.has(k) ? null : cellValue(raw[k]);
         for (const [k, v] of Object.entries(raw)) if (!TM_LABEL.has(k) && !TM_SKIP.has(k)) cells[k] = cellValue(v);
         if (cells.Velo == null) cells.Velo = r.value;
         cells.From = raw.pdfPerPitch ? 'PDF' : 'CSV';
@@ -300,7 +310,7 @@ function trackmanTables(rows: MetricRow[], ctx: BuildCtx): Table[] {
   if (sessions.length) {
     out.push({
       key: 'TRACKMAN_SESSION', section: 'PITCHING', title: 'TrackMan sessions (summary only)',
-      note: 'These files had no per-pitch table, so the whole session is one data point.',
+      note: 'These files were read without a pitch-by-pitch table, so the whole session is one data point. Uploading the PDF again lists every pitch, when the PDF has the "Pitches in session" table.',
       columns: columnsOf(sessions), points: sessions,
     });
   }
@@ -546,14 +556,19 @@ export function metricTables(all: MetricRow[], ctx: BuildCtx): Table[] {
 
 interface TypedBlock { id: string; reportType: string; prefix: string; table: string; section: Section; title: string }
 export const TYPED_BLOCKS: TypedBlock[] = [
-  { id: 'manualHitTrax', reportType: 'HITTING', prefix: 'manualHitTrax.', table: 'TYPED_HITTRAX', section: 'HITTING', title: 'HitTrax typed entries' },
-  { id: 'manualBattedBall', reportType: 'HITTING', prefix: 'manualBattedBall.', table: 'TYPED_FULL_SWING', section: 'HITTING', title: 'Full Swing typed entries' },
-  { id: 'manualSwingMetrics', reportType: 'HITTING', prefix: 'manualSwingMetrics.', table: 'TYPED_BLAST', section: 'HITTING', title: 'Blast Motion typed entries' },
-  { id: 'manualPitchMax', reportType: 'PITCHING', prefix: 'manualPitchMax.', table: 'TYPED_PITCHING', section: 'PITCHING', title: 'Typed max velo' },
+  { id: 'manualHitTrax', reportType: 'HITTING', prefix: 'manualHitTrax.', table: 'TYPED_HITTRAX', section: 'HITTING', title: 'HitTrax manual entries' },
+  { id: 'manualBattedBall', reportType: 'HITTING', prefix: 'manualBattedBall.', table: 'TYPED_FULL_SWING', section: 'HITTING', title: 'Full Swing manual entries' },
+  { id: 'manualSwingMetrics', reportType: 'HITTING', prefix: 'manualSwingMetrics.', table: 'TYPED_BLAST', section: 'HITTING', title: 'Blast Motion manual entries' },
+  { id: 'manualPitchMax', reportType: 'PITCHING', prefix: 'manualPitchMax.', table: 'TYPED_PITCHING', section: 'PITCHING', title: 'TrackMan manual entries (max velo)' },
   { id: 'infieldSnapshot', reportType: 'INFIELD', prefix: 'infieldAssessment.manualSnapshot.', table: 'TYPED_INFIELD', section: 'INFIELD', title: 'Typed snapshot numbers' },
   { id: 'outfieldSnapshot', reportType: 'OUTFIELD', prefix: 'outfieldAssessment.manualSnapshot.', table: 'TYPED_OUTFIELD', section: 'OUTFIELD', title: 'Typed snapshot numbers' },
   { id: 'speed', reportType: 'STRENGTH', prefix: 'strengthConditioning.speed.', table: 'TYPED_SPEED', section: 'SPEED', title: 'Typed sprint times' },
 ];
+
+/** "HitTrax manual entries" -> "HitTrax manual entry". */
+const oneOf = (b: TypedBlock) => b.title.replace(/entries/, 'entry');
+/** The dated-entry kind whose numbers show in this block, if it has one. */
+const kindOf = (b: TypedBlock) => MANUAL_KINDS.find((k) => k.block === b.id) ?? null;
 
 const blockFields = (b: TypedBlock) => (FIELDS[b.reportType] ?? []).filter((f) => f.path.join('.').startsWith(b.prefix));
 
@@ -699,6 +714,9 @@ function contentOf(r: ReportLite): any {
     return {};
   }
 }
+/** "2026-12-22" -> "Dec 22, 2026". */
+const dayText = (day: string) =>
+  new Date(`${day}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 const reportTitle = (r: ReportLite) => r.title?.trim() || `${r.reportType.charAt(0)}${r.reportType.slice(1).toLowerCase()} report`;
 
 export function contentTables(reports: ReportLite[], now = Date.now()): Table[] {
@@ -713,16 +731,35 @@ export function contentTables(reports: ReportLite[], now = Date.now()): Table[] 
 
     for (const b of TYPED_BLOCKS) {
       if (b.reportType !== r.reportType) continue;
+      const entry = typed.get(b.table) ?? { block: b, points: [] };
+      const short = (label: string) => label.replace(/^(HitTrax|Full Swing) /, '');
+      /* Dated entries: a row each. The block is only their summary then. */
+      const spec = kindOf(b);
+      const dated = spec ? entriesOf(content, spec.kind) : [];
+      if (spec && dated.length) {
+        for (const e of dated) {
+          const got = entryFields(spec).filter((f) => typeof e.values[f.key] === 'number');
+          const wrong = got.filter((f) => !isPossibleReading(f.metric, e.values[f.key]));
+          entry.points.push({
+            ref: { kind: 'entry', reportId: r.id, entryId: e.id },
+            at: e.date, report, session: 'Manual entry',
+            cells: Object.fromEntries(got.map((f) => [short(f.label), e.values[f.key]])), videos: [],
+            label: `${oneOf(b)} · ${dayText(e.date)}`,
+            warn: wrong.length ? `Can't be real: ${wrong.map((f) => `${f.label} ${e.values[f.key]}`).join(', ')}` : undefined,
+          });
+        }
+        typed.set(b.table, entry);
+        continue;
+      }
       const vals = blockValues(b, content);
       if (!vals.length) continue;
       const cells: Record<string, Cell> = {};
-      for (const v of vals) cells[v.label.replace(/^(HitTrax|Full Swing) /, '')] = v.value;
+      for (const v of vals) cells[short(v.label)] = v.value;
       const bad = vals.filter((v) => !isPossibleReading(v.metric, v.value!));
-      const entry = typed.get(b.table) ?? { block: b, points: [] };
       entry.points.push({
         ref: { kind: 'typed', reportId: r.id, block: b.id, check: blockCheck(vals) },
-        at, report, session: 'Typed', cells, videos: [],
-        label: `${b.title.replace(/ entries$/, '')} · ${report.title}`,
+        at, report, session: spec ? 'Manual entry' : 'Typed', cells, videos: [],
+        label: `${oneOf(b)} · ${report.title}`,
         warn: bad.length ? `Can't be real: ${bad.map((v) => `${v.label} ${v.value}`).join(', ')}` : undefined,
       });
       typed.set(b.table, entry);
@@ -849,6 +886,14 @@ export function cleanRef(raw: unknown): PointRef | null {
       const check = typeof r.check === 'string' && r.check.length <= 20000 ? r.check : null;
       return reportId && block && check != null ? { kind: 'typed', reportId, block, check } : null;
     }
+    case 'entry': {
+      const reportId = id(r.reportId);
+      const entryId = id(r.entryId);
+      if (!reportId || !entryId) return null;
+      if (entryId !== LEGACY_ID) return { kind: 'entry', reportId, entryId };
+      const spec = manualKind(r.of);
+      return spec ? { kind: 'entry', reportId, entryId, of: spec.kind } : null;
+    }
     case 'box': {
       const reportId = id(r.reportId);
       const path = typeof r.path === 'string' && findBox(r.path) ? r.path : null;
@@ -877,6 +922,7 @@ export function cleanRef(raw: unknown): PointRef | null {
 
 export type ContentUndo =
   | { op: 'typed'; block: string; values: { path: string; raw: unknown; formRaw?: unknown }[] }
+  | { op: 'entry'; entry: ManualEntry }
   | {
       op: 'box'; path: string; list: 'attempts' | 'csvAttempts'; index: number; value: number; csvFile?: string | null;
       /** The form copy: the typed attempt as it was written / the CSV throw it was in. */
@@ -900,7 +946,16 @@ const CHANGED = 'This changed since the page loaded — reload and try again.';
 export function describeContentRef(reportType: string, content: any, ref: PointRef, title: string): { key: string; section: Section; label: string } {
   if (ref.kind === 'typed') {
     const b = TYPED_BLOCKS.find((x) => x.id === ref.block);
-    return { key: b?.table ?? 'TYPED', section: b?.section ?? 'OTHER', label: `${(b?.title ?? 'Typed numbers').replace(/ entries$/, '')} · ${title}` };
+    return { key: b?.table ?? 'TYPED', section: b?.section ?? 'OTHER', label: `${b ? oneOf(b) : 'Typed numbers'} · ${title}` };
+  }
+  if (ref.kind === 'entry') {
+    const e = ref.entryId === LEGACY_ID ? null : entriesOf(content).find((x) => x.id === ref.entryId);
+    const spec = manualKind(e?.kind ?? ref.of);
+    const b = TYPED_BLOCKS.find((x) => x.id === spec?.block);
+    return {
+      key: b?.table ?? 'TYPED', section: b?.section ?? 'OTHER',
+      label: `${b ? oneOf(b) : 'Manual entry'}${e ? ` · ${dayText(e.date)}` : ''} · ${title}`,
+    };
   }
   if (ref.kind === 'box') {
     const found = findBox(ref.path);
@@ -930,9 +985,21 @@ export function describeContentRef(reportType: string, content: any, ref: PointR
  *  changed the report meanwhile). */
 export function removeFromContent(reportType: string, content: any, ref: PointRef): { content: any; undo: ContentUndo } {
   const next = JSON.parse(JSON.stringify(content ?? {}));
+  if (ref.kind === 'entry') {
+    if (ref.entryId === LEGACY_ID) {
+      const b = TYPED_BLOCKS.find((x) => x.id === manualKind(ref.of)?.block && x.reportType === reportType);
+      if (!b) throw new PointConflict(CHANGED);
+      return removeFromContent(reportType, content, { kind: 'typed', reportId: ref.reportId, block: b.id, check: blockCheck(blockValues(b, next)) });
+    }
+    const gone = removeEntry(next, ref.entryId);
+    if (!gone) throw new PointConflict(CHANGED);
+    return { content: gone.content, undo: { op: 'entry', entry: gone.entry } };
+  }
   if (ref.kind === 'typed') {
     const b = TYPED_BLOCKS.find((x) => x.id === ref.block && x.reportType === reportType);
     if (!b) throw new PointConflict('That typed block isn\'t on this report.');
+    // Dated entries were saved since: the block is their summary now.
+    if (entriesOf(next, kindOf(b)?.kind).length && kindOf(b)) throw new PointConflict(CHANGED);
     const vals = blockValues(b, next);
     if (!vals.length || blockCheck(vals) !== ref.check) throw new PointConflict(CHANGED);
     const values = vals.map((v) => {
@@ -1025,9 +1092,29 @@ function clearCsvFileIfEmpty(content: any, group: BoxGroup) {
 /** Put a deleted content point back (and into the form copy). Throws
  *  PointConflict when its place now holds something else (a number typed
  *  since, a different CSV loaded) -- nothing is overwritten. */
-export function restoreToContent(reportType: string, content: any, undo: ContentUndo): any {
+export function restoreToContent(
+  reportType: string, content: any, undo: ContentUndo,
+  /** The report's own day + an id maker (undated numbers going back beside dated entries become one). */
+  ctx: { reportDay: string; newId: () => string } = { reportDay: new Date().toISOString().slice(0, 10), newId: randomUUID },
+): any {
   const next = JSON.parse(JSON.stringify(content ?? {}));
+  if (undo.op === 'entry') {
+    if (manualKind(undo.entry?.kind)?.reportType !== reportType) throw new PointConflict('That entry isn\'t for this kind of report.');
+    const back = restoreEntry(next, undo.entry, ctx);
+    if (!back) throw new PointConflict('That entry is already back on the report.');
+    return back;
+  }
   if (undo.op === 'typed') {
+    const spec = MANUAL_KINDS.find((k) => k.block === undo.block);
+    if (spec && entriesOf(next, spec.kind).length) {
+      const values: Record<string, number> = {};
+      for (const v of undo.values) {
+        const n = typedNumber(v.raw);
+        if (n != null) values[v.path.split('.')[1]] = n;
+      }
+      const entry: ManualEntry = { id: ctx.newId(), kind: spec.kind, date: ctx.reportDay, values, savedAt: new Date().toISOString() };
+      return restoreEntry(next, entry, ctx);
+    }
     const taken = undo.values.filter((v) => {
       const now = typedNumber(pathAt(next, v.path.split('.')));
       const fp = formPathOf(v.path);
