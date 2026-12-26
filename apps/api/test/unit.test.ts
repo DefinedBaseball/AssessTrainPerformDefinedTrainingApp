@@ -32,6 +32,8 @@ import { readTrackmanHeader, parseTrackmanDate, normName } from '../src/modules/
 import { parseDeviceDate, zoneOffsetMin } from '../src/modules/uploads/parsers/wall-clock';
 import { hitTraxDateToMs, isoWithOffset, parseHitTraxCsv, matchCapture, athleteCsv, selectionAt } from '../src/modules/hittrax/hittrax-match';
 import { addFileToHitTraxSlot, sessionLabel, cleanPitch, rowsByPlayerOf, assignRows } from '../src/modules/hittrax/hittrax.service';
+import { activeCaptures, addPick, Beat, BEAT_MS, cleanPairCode, hashScreenKey, lineupOf, newPairCode, newScreenKey, nextBeat, PAIR_MS, searchNames, WrongCodeCap } from '../src/modules/hittrax/cage-core';
+import { athleteAt, mergePicks, movedSwings } from '../../web/src/lib/hittrax/picks';
 import { createHmac } from 'crypto';
 import { schoolKey } from '../src/modules/high-schools/high-schools.service';
 import { MN_HIGH_SCHOOLS } from '../src/modules/high-schools/mn-high-schools.data';
@@ -943,6 +945,85 @@ async function dayStartTests() {
     const now = new Date('2026-11-30T15:00:00.000Z');
     assert(startOfToday('', now).toISOString() === '2026-11-29T15:00:00.000Z', 'empty');
     assert(startOfToday('Not/AZone', now).toISOString() === '2026-11-29T15:00:00.000Z', 'invalid');
+  });
+}
+
+async function cageTests() {
+  console.log('-- Cage tablet --');
+  const T = 1_800_000_000_000;
+  await test('Cage: a swing between the tap and the page hearing about it goes to the tapped athlete', () => {
+    // A is up; B taps at T+10s; the page hears at T+11s. Swings read at 9.0, 10.4, 10.9 all went to A.
+    const mine = [{ at: T, playerId: 'A' }];
+    const m = mergePicks(mine, [{ at: T + 10_000, playerId: 'B' }]);
+    assertEqual(m.from, T + 10_000, 'from');
+    const swings = [
+      { localId: 1, at: T + 9_000, playerId: 'A' },
+      { localId: 2, at: T + 10_400, playerId: 'A' },
+      { localId: 3, at: T + 10_900, playerId: 'A' },
+    ];
+    assertEqual(JSON.stringify(movedSwings(swings, m.picks, m.from!, new Set([3]))), JSON.stringify([[2, 'B']]), 'only the later one, and not one moved by hand');
+    // Hearing the same tap again changes nothing.
+    assertEqual(mergePicks(m.picks, [{ at: T + 10_000, playerId: 'B' }]).from, null, 'heard once');
+  });
+  await test('Cage: a late tap never overrules a newer pick made on the page', () => {
+    const page = [{ at: T, playerId: 'A' }, { at: T + 12_000, playerId: 'C' }];
+    const m = mergePicks(page, [{ at: T + 10_000, playerId: 'B' }]);
+    assertEqual(m.picks.map((p) => p.playerId).join(''), 'ABC', 'time order');
+    assertEqual(athleteAt(m.picks, T + 11_000), 'B', 'between');
+    assertEqual(athleteAt(m.picks, T + 12_000), 'C', 'page pick wins from then on');
+    assertEqual(athleteAt(m.picks, T - 1), null, 'before anyone');
+    const moved = movedSwings([{ localId: 1, at: T + 11_000, playerId: 'A' }, { localId: 2, at: T + 13_000, playerId: 'C' }], m.picks, m.from!, new Set());
+    assertEqual(JSON.stringify(moved), JSON.stringify([[1, 'B']]), 'only the gap');
+  });
+  await test('Cage: picks stay in time order; a tap made now is always the newest', () => {
+    const sel = [{ at: T, playerId: 'A' }];
+    const now = addPick(sel, { at: T - 300, playerId: 'B', by: 'cage' }, true);
+    assertEqual(now[1].playerId + ':' + (now[1].at - T), 'B:1', 'clock a hair behind');
+    const late = addPick(sel, { at: T - 8_000, playerId: 'B', by: 'cage' }, false);
+    assertEqual(late.map((s) => s.playerId).join(''), 'BA', 'resent tap keeps its own time');
+    assertEqual(sel.length, 1, 'input untouched');
+  });
+  await test('Cage: session athletes, old captures fall back to who was picked', () => {
+    const picks = [{ at: 1, playerId: 'A' }, { at: 2, playerId: null }, { at: 3, playerId: 'B' }, { at: 4, playerId: 'A' }];
+    assertEqual(lineupOf(null, picks).join(), 'A,B', 'never set');
+    assertEqual(lineupOf('["C","A","C"]', picks).join(), 'C,A', 'set, once each');
+    assertEqual(lineupOf('[]', picks).join(), '', 'emptied on purpose');
+    assertEqual(lineupOf('nonsense', picks).join(), 'A,B', 'unreadable');
+  });
+  await test('Cage: the tablet follows the capture being read, not a forgotten one', () => {
+    const b = (o: Partial<Beat>): Beat => ({ at: T, skew: 0, sharing: false, paused: false, startedAt: T, ...o });
+    const beats: [string, Beat][] = [
+      ['newer-idle', b({ startedAt: T + 5 })], ['reading', b({ sharing: true })], ['closed', b({ at: T - BEAT_MS - 1, sharing: true, startedAt: T + 9 })],
+    ];
+    assertEqual(activeCaptures(beats, T).join(), 'reading,newer-idle', 'order');
+    const live = b({ sharing: true, paused: true });
+    assert(nextBeat(live, b({ at: T + 1000 })) === live, 'a second page open on it cannot overrule');
+    assert(nextBeat(live, b({ at: T + 9000 })).sharing === false, 'once the reader is gone it can');
+    assert(nextBeat(live, b({ at: T + 500, sharing: true })).paused === false, 'resume counts at once');
+  });
+  await test('Cage: name search needs two letters, best match first, a few at a time', () => {
+    const people = ['Jack Ryan', 'Ryan Moss', 'Bryan Oak', 'Sam Lee'].map((name) => ({ name }));
+    assertEqual(searchNames(people, 'r').length, 0, 'one letter');
+    assertEqual(searchNames(people, ' RYAN ').map((p) => p.name).join(), 'Ryan Moss,Jack Ryan,Bryan Oak', 'order');
+    assertEqual(searchNames(people, 'jack  r').length, 1, 'full name, extra space');
+    const marks = [{ name: "Pat O'Brien" }, { name: 'José Núñez' }, { name: 'Sam O’Neil' }, { name: 'A.J. Lane' }];
+    for (const [typed, want] of [['obrien', "Pat O'Brien"], ["o'br", "Pat O'Brien"], ['jose n', 'José Núñez'], ['oneil', 'Sam O’Neil'], ['aj', 'A.J. Lane']]) {
+      assertEqual(searchNames(marks, typed).map((p) => p.name).join(), want, `typed "${typed}"`);
+    }
+    assertEqual(searchNames(Array.from({ length: 40 }, (_, i) => ({ name: `Alex ${i}` })), 'alex').length, 8, 'capped');
+  });
+  await test('Cage: codes and keys', () => {
+    assertEqual(cleanPairCode('012 345'), '012345', 'spaces');
+    assertEqual(cleanPairCode('12345'), null, 'short');
+    assertEqual(cleanPairCode({ contains: '1' }), null, 'not text');
+    for (let i = 0; i < 200; i++) assert(/^\d{6}$/.test(newPairCode()), 'six digits');
+    const key = newScreenKey();
+    assert(key.length >= 40 && key !== newScreenKey(), 'long and never the same');
+    assert(hashScreenKey(key) !== key && hashScreenKey(key).length === 64, 'only the hash is stored');
+    const cap = new WrongCodeCap(3);
+    for (let i = 0; i < 3; i++) { assert(!cap.blocked(T), 'open'); cap.miss(T); }
+    assert(cap.blocked(T + 1000), 'blocked after too many');
+    assert(!cap.blocked(T + PAIR_MS), 'opens again');
   });
 }
 
@@ -2096,6 +2177,7 @@ async function run() {
   await dayStartTests();
   await inboxTests();
   await hittraxTests();
+  await cageTests();
   await moveSessionTests();
   await liftingTests();
   await studiesTests();

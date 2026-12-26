@@ -28,12 +28,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, isPending, isParent } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
-  const parentAway = isParent && pathname !== PARENT_HOME
+  const parentAway = isParent && pathname !== PARENT_HOME && pathname !== '/cage'
     && !PARENT_PAGES.has(pathname || '') && !ATHLETE_PROFILE.test(pathname || '');
 
   useEffect(() => {
     if (parentAway) router.replace(PARENT_HOME);
   }, [parentAway, router]);
+
+  /* The tablet in the cage: its own full-screen page with no app around it,
+     whoever may once have signed in on that tablet. */
+  if (pathname === '/cage') return <>{children}</>;
 
   if (user && isPending) return <PendingApproval />;
 

@@ -4,9 +4,10 @@
    always-on-top window.
      - Search box = a drop-down of the whole roster, A–Z. Click it (or the
        arrow) to scroll the list; type to narrow it. Arrow keys + Enter work.
-     - "Athletes" = everyone picked in THIS capture, in the order they were
-       first picked (so the buttons stay put through a rotation). It comes
-       from the capture itself, so a new capture starts with an empty list. */
+     - "Athletes" = this session's athletes: the ones the coach put in the
+       session, plus anyone picked since (here or on the cage tablet), in
+       the order they were added so the buttons stay put through a rotation.
+       It comes from the capture itself, so a new one starts empty. */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { Player } from '@/lib/api';
@@ -17,13 +18,17 @@ export function playerName(p: Pick<Player, 'firstName' | 'lastName'> | undefined
 }
 
 export function AthletePicker({
-  players, currentId, athleteIds, onPick, compact = false, disabled = false,
+  players, currentId, athleteIds, onPick, onEditSession, fromCage = false, compact = false, disabled = false,
 }: {
   players: Player[];
   currentId: string | null;
-  /** Athletes picked in this capture, in the order they were first picked. */
+  /** This session's athletes, in button order. */
   athleteIds: string[];
   onPick: (id: string | null) => void;
+  /** Opens "Session athletes" (left out where there's no room for it). */
+  onEditSession?: () => void;
+  /** The current hitter was picked on the cage tablet. */
+  fromCage?: boolean;
   compact?: boolean;
   disabled?: boolean;
 }) {
@@ -81,7 +86,7 @@ export function AthletePicker({
   return (
     <div className={`${styles.picker} ${compact ? styles.pickerCompact : ''}`}>
       <div className={styles.nowHitting}>
-        <span className={styles.nowLabel}>Now hitting</span>
+        <span className={styles.nowLabel}>Now hitting{fromCage ? ' · picked in the cage' : ''}</span>
         <span className={`${styles.nowName} ${current ? '' : styles.nowNobody}`}>{current ? playerName(current) : 'Nobody'}</span>
         {current && (
           <button type="button" className={styles.linkBtn} onClick={() => pick(null)} disabled={disabled}>
@@ -145,9 +150,16 @@ export function AthletePicker({
         )}
       </div>
 
-      {athletes.length > 0 && (
+      {(athletes.length > 0 || onEditSession) && (
         <>
-          <div className={styles.recentLabel}>Athletes</div>
+          <div className={styles.recentHead}>
+            <span className={styles.recentLabel}>Session athletes{athletes.length > 0 ? ` · ${athletes.length}` : ''}</span>
+            {onEditSession && (
+              <button type="button" className={styles.linkBtn} onClick={onEditSession}>
+                {athletes.length > 0 ? 'Add / remove' : 'Add athletes'}
+              </button>
+            )}
+          </div>
           <div className={styles.recentGrid}>
             {athletes.map((p) => (
               <button

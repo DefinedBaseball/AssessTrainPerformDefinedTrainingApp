@@ -3850,7 +3850,9 @@ export interface HitTraxCapture {
   csvAt: string | null;
   savedAt: string | null;
   result: { saved?: HitTraxSavedAthlete[]; error?: string };
-  selections: { at: number; playerId: string | null }[];
+  selections: { at: number; playerId: string | null; by?: 'cage' }[];
+  /** The session's athletes, in button order (absent from older servers). */
+  lineup?: string[];
   athletes: Record<string, string>;
   pitches: HitTraxPitch[];
 }
@@ -3915,6 +3917,42 @@ export function saveHitTraxPitches(id: string, body: { pitches: HitTraxPitch[]; 
 
 export function selectHitTraxAthlete(id: string, playerId: string | null, at: number) {
   return request<{ ok: true }>(`/hittrax/captures/${id}/select`, { method: 'POST', body: JSON.stringify({ playerId, at }) });
+}
+
+/** The capture page checking in: gets picks made on the cage tablet. */
+export function syncHitTraxCapture(id: string, body: { since: number; clientNow: number; sharing: boolean; paused: boolean }) {
+  return request<{ live: boolean; picks: { at: number; playerId: string | null }[]; lineup: string[]; screens: number }>(
+    /* Gives up after 8 s: one stuck on bad Wi-Fi would hold up every later one. */
+    `/hittrax/captures/${id}/sync`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(8000) },
+  );
+}
+
+/** Put athletes on / take them off the session's buttons. */
+export function setHitTraxLineup(id: string, body: { add?: string[]; remove?: string[] }) {
+  return request<{ lineup: string[] }>(`/hittrax/captures/${id}/lineup`, { method: 'POST', body: JSON.stringify(body) });
+}
+
+/** A tablet connected to the cage screen (/cage). */
+export interface CageTablet {
+  id: string;
+  name: string;
+  connectedAt: string | null;
+  lastSeenAt: string | null;
+  /** On and showing the cage screen right now. */
+  on: boolean;
+}
+
+export function listCageTablets() {
+  return request<CageTablet[]>('/hittrax/screens');
+}
+
+/** A 6-digit code to type into the tablet (good for 10 minutes). */
+export function addCageTablet() {
+  return request<{ id: string; name: string; code: string; expiresAt: string }>('/hittrax/screens', { method: 'POST' });
+}
+
+export function removeCageTablet(id: string) {
+  return request<{ ok: true }>(`/hittrax/screens/${id}`, { method: 'DELETE' });
 }
 
 export function assignHitTraxPitches(id: string, body: { localIds: number[]; playerId?: string | null; removed?: boolean }) {

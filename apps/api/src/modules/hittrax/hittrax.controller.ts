@@ -5,12 +5,13 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedRequest, coachLevelOf, Roles } from '../auth/jwt.guard';
+import { CageService } from './cage.service';
 import { HitTraxService } from './hittrax.service';
 
 /** Admins and Coaches only -- Viewer accounts can't even look (the capture
  *  list shows which athletes hit, and Viewers are read-only elsewhere). */
 @Injectable()
-class NoViewerGuard implements CanActivate {
+export class NoViewerGuard implements CanActivate {
   canActivate(ctx: ExecutionContext): boolean {
     const req = ctx.switchToHttp().getRequest<AuthenticatedRequest>();
     if (coachLevelOf(req.user) === 'VIEWER') throw new ForbiddenException('HitTrax capture is for Admin and Coach accounts.');
@@ -27,7 +28,7 @@ class NoViewerGuard implements CanActivate {
 @UseGuards(NoViewerGuard)
 @Controller('hittrax/captures')
 export class HitTraxController {
-  constructor(private hittrax: HitTraxService) {}
+  constructor(private hittrax: HitTraxService, private cage: CageService) {}
 
   @Get()
   @ApiOperation({ summary: 'HitTrax captures, newest first (?before=<last capture id> for older ones)' })
@@ -57,6 +58,18 @@ export class HitTraxController {
   @ApiOperation({ summary: 'The athlete now hitting (null = nobody)' })
   select(@Param('id') id: string, @Body() dto: { playerId?: string | null; at?: number }) {
     return this.hittrax.select(id, dto);
+  }
+
+  @Post(':id/sync')
+  @ApiOperation({ summary: 'The capture page checking in: picks made on the cage tablet, and the session athletes' })
+  sync(@Param('id') id: string, @Body() dto: { since?: number; clientNow?: number; sharing?: boolean; paused?: boolean }) {
+    return this.cage.sync(id, dto);
+  }
+
+  @Post(':id/lineup')
+  @ApiOperation({ summary: "Add / remove the session's athletes (the picker buttons)" })
+  lineup(@Param('id') id: string, @Body() dto: { add?: string[]; remove?: string[] }) {
+    return this.cage.setLineup(id, dto);
   }
 
   @Post(':id/assign')

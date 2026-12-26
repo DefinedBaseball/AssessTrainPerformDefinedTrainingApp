@@ -5,6 +5,7 @@ import { ReportsService } from '../reports/reports.service';
 import { UploadsService } from '../uploads/uploads.service';
 import { CsvProcessingService } from '../uploads/csv-processing.service';
 import { slotFiles } from '../integrations/inbox/inbox-core';
+import { addPick, lineupOf } from './cage-core';
 import {
   athleteCsv, CapturedPitch, matchCapture, MatchedRow, MatchResult, parseHitTraxCsv, ParsedHitTraxCsv, Selection,
 } from './hittrax-match';
@@ -137,6 +138,7 @@ export class HitTraxService {
         clockSkewMs: skew,
         startedAt: now,
         selections: JSON.stringify(playerId ? [{ at: now.getTime() + skew, playerId }] : []),
+        lineup: JSON.stringify(playerId ? [playerId] : []),
       },
       select: { id: true },
     });
@@ -150,7 +152,8 @@ export class HitTraxService {
       orderBy: [{ at: 'asc' }, { localId: 'asc' }],
     });
     const selections = this.selectionsOf(cap.selections);
-    const playerIds = [...new Set([...pitches.map((p) => p.playerId), ...selections.map((s) => s.playerId)].filter(Boolean) as string[])];
+    const lineup = lineupOf(cap.lineup, selections);
+    const playerIds = [...new Set([...pitches.map((p) => p.playerId), ...selections.map((s) => s.playerId), ...lineup].filter(Boolean) as string[])];
     return {
       id: cap.id,
       status: cap.status,
@@ -166,6 +169,7 @@ export class HitTraxService {
       savedAt: cap.savedAt,
       result: parseJson(cap.result),
       selections,
+      lineup,
       athletes: await this.athleteNames(playerIds),
       pitches: pitches.map((p) => ({
         localId: p.localId, p: p.p, block: p.block, at: p.at.getTime(), kind: p.kind,
@@ -222,12 +226,39 @@ export class HitTraxService {
     const atRaw = Number(dto?.at);
     const pcNow = Date.now() + cap.clockSkewMs;
     const at = Number.isFinite(atRaw) && Math.abs(atRaw - pcNow) < 5 * 60_000 ? Math.round(atRaw) : pcNow;
-    const selections = this.selectionsOf(cap.selections);
-    if (selections.length >= MAX_SELECTIONS) throw new BadRequestException('Too many athlete changes in one capture: finish it and start a new one.');
-    selections.push({ at, playerId });
-    selections.sort((a, b) => a.at - b.at);
-    await this.prisma.hitTraxCapture.update({ where: { id }, data: { selections: JSON.stringify(selections) } });
+    const { selections } = await this.changePicks(id, (cur) => ({
+      selections: addPick(cur.selections, { at, playerId }, false),
+      lineup: playerId && !cur.lineup.includes(playerId) ? [...cur.lineup, playerId] : cur.lineup,
+    }));
     return { ok: true, selections };
+  }
+
+  /** Change a live capture's picks and session athletes. The capture page and
+   *  the cage tablet can both do this at the same moment, so the write only
+   *  goes through if nobody changed them since they were read -- otherwise
+   *  read again and redo it. `change` returns null to leave them alone. */
+  async changePicks(
+    id: string,
+    change: (cur: { selections: Selection[]; lineup: string[] }) => { selections: Selection[]; lineup: string[] } | null,
+  ): Promise<{ selections: Selection[]; lineup: string[] }> {
+    for (let tries = 0; tries < 10; tries++) {
+      const cap = await this.prisma.hitTraxCapture.findUnique({ where: { id }, select: { status: true, selections: true, lineup: true } });
+      if (!cap || cap.status === 'DISCARDED') throw new NotFoundException('Capture not found');
+      if (cap.status !== 'LIVE') throw new ConflictException('This capture has finished.');
+      const selections = this.selectionsOf(cap.selections);
+      const cur = { selections, lineup: lineupOf(cap.lineup, selections) };
+      const next = change(cur);
+      if (!next) return cur;
+      if (next.selections.length > MAX_SELECTIONS) {
+        throw new BadRequestException('Too many athlete changes in one capture: finish it and start a new one.');
+      }
+      const r = await this.prisma.hitTraxCapture.updateMany({
+        where: { id, status: 'LIVE', selections: cap.selections, lineup: cap.lineup },
+        data: { selections: JSON.stringify(next.selections), lineup: JSON.stringify(next.lineup) },
+      });
+      if (r.count) return next;
+    }
+    throw new ConflictException('Too many changes at once. Try again.');
   }
 
   /** Move pitches to another athlete (or nobody), or remove / restore them. */
@@ -629,13 +660,13 @@ export class HitTraxService {
     return cap;
   }
 
-  private selectionsOf(json: string): Selection[] {
+  selectionsOf(json: string): Selection[] {
     try {
       const a = JSON.parse(json);
       if (!Array.isArray(a)) return [];
       return a
         .filter((s) => s && Number.isFinite(s.at) && (s.playerId === null || typeof s.playerId === 'string'))
-        .map((s) => ({ at: s.at, playerId: s.playerId }))
+        .map((s): Selection => (s.by === 'cage' ? { at: s.at, playerId: s.playerId, by: 'cage' } : { at: s.at, playerId: s.playerId }))
         .sort((x, y) => x.at - y.at);
     } catch { return []; }
   }
@@ -647,14 +678,14 @@ export class HitTraxService {
     return p.id;
   }
 
-  private async checkPlayers(ids: (string | null)[]) {
+  async checkPlayers(ids: (string | null)[]) {
     const want = [...new Set(ids.filter(Boolean) as string[])];
     if (!want.length) return;
     const found = await this.prisma.player.findMany({ where: { id: { in: want } }, select: { id: true } });
     if (found.length !== want.length) throw new BadRequestException('One of those athletes no longer exists.');
   }
 
-  private async athleteNames(ids: string[]): Promise<Record<string, string>> {
+  async athleteNames(ids: string[]): Promise<Record<string, string>> {
     if (!ids.length) return {};
     const ps = await this.prisma.player.findMany({ where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true } });
     return Object.fromEntries(ps.map((p) => [p.id, `${p.firstName} ${p.lastName}`.trim()]));

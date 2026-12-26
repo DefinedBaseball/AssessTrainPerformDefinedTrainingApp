@@ -24,6 +24,7 @@ import eduStyles from '../education/page.module.css';
 import dashStyles from '../page.module.css';
 import theme from '../dashTheme.module.css';
 import { EduHeader } from '../education/EduHeader';
+import { CageTablets } from './CageTablets';
 import { CaptureView } from './CaptureView';
 import { ReviewView } from './ReviewView';
 import { IconHitTrax, fmtWhen } from './ui';
@@ -133,6 +134,7 @@ function CaptureList({ onOpen }: { onOpen: (id: string) => void }) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [starting, setStarting] = useState(false);
   const [chrome, setChrome] = useState(true);
+  const [showTablets, setShowTablets] = useState(false);
 
   useEffect(() => {
     const nav = navigator as Navigator & { userAgentData?: { brands?: { brand: string }[] } };
@@ -199,6 +201,7 @@ function CaptureList({ onOpen }: { onOpen: (id: string) => void }) {
             hitting — every pitch HitTrax counts goes to that athlete. When the session&apos;s done, press Finish and add
             the session CSV from HitTrax. Nothing reaches an athlete until you check the match and press Save.
           </div>
+          <button type="button" className="btn btn-outline btn-lg" onClick={() => setShowTablets(true)}>Cage tablet</button>
           <button type="button" className="btn btn-primary btn-lg" onClick={start} disabled={starting}>
             {starting ? 'Starting…' : 'Start capture'}
           </button>
@@ -214,6 +217,7 @@ function CaptureList({ onOpen }: { onOpen: (id: string) => void }) {
         )}
         {error && <div className={styles.errorBox}>{error}</div>}
       </div>
+      {showTablets && <CageTablets onClose={() => setShowTablets(false)} />}
 
       <div className={`${theme.inner}`}>
         {caps == null ? (

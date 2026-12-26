@@ -71,6 +71,7 @@ export class CaptureEngine {
   get swings(): readonly TrackedSwing[] { return this.tracker.all; }
   get counter(): number | null { return this.tracker.counter; }
   get block(): number { return this.tracker.currentBlock; }
+  get isSharing(): boolean { return this.running; }
 
   static supported(): boolean {
     return typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia;

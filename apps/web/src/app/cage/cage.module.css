@@ -1,0 +1,254 @@
+/* ── /cage — the tablet in the cage ──
+   Read from a few steps away and tapped in a hurry: big type, big targets,
+   always dark whatever the app's theme is. Sized for an 11" tablet, either
+   way up.
+
+   PX (capitals) on purpose: postcss-pxtorem leaves it alone, so text keeps
+   its size here instead of shrinking with the window like the rest of the
+   app does. */
+
+.page {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14PX;
+  padding: 16PX;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: #0f1114;
+  color: #f4f4f1;
+  line-height: 1.25;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.page button { font-family: inherit; touch-action: manipulation; }
+
+.center {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  overflow-y: auto;
+}
+.eyebrow {
+  margin: 0;
+  font-size: 16PX;
+  font-weight: 700;
+  color: #a4a8ae;
+}
+.bigTitle { margin: 0; font-size: 44PX; font-weight: 800; letter-spacing: -0.02em; }
+.lead { margin: 0; max-width: 620PX; font-size: 21PX; line-height: 1.45; color: #c3c6cb; }
+.lead strong { color: #f4f4f1; }
+
+/* ── Connect ── (inputs are .page .x to win over the app-wide input styles) */
+.page .codeInput {
+  width: min(420PX, 90vw);
+  margin-top: 8PX;
+  padding: 14PX 10PX;
+  border-radius: 16PX;
+  border: 2PX solid #3a3f47;
+  background: #181b20;
+  color: #f4f4f1;
+  font: inherit;
+  font-size: 56PX;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.page .codeInput::placeholder { color: #3a3f47; }
+.page .codeInput:focus { outline: none; border-color: #2eb872; box-shadow: none; }
+.connectNote { min-height: 28PX; margin: 0; font-size: 19PX; color: #f0c25a; }
+
+/* ── Search ── */
+.top { display: flex; gap: 12PX; flex: none; position: relative; z-index: 2; }
+.searchWrap { position: relative; flex: 1; min-width: 0; margin: 0; }
+.page .search {
+  display: block;
+  width: 100%;
+  height: 68PX;
+  padding: 0 64PX 0 62PX;
+  box-sizing: border-box;
+  border-radius: 16PX;
+  border: 2PX solid #3a3f47;
+  background: #181b20;
+  color: #f4f4f1;
+  font: inherit;
+  font-size: 26PX;
+  font-weight: 600;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.page .search::placeholder { color: #8b9098; }
+.page .search:focus { outline: none; border-color: #2eb872; box-shadow: none; }
+.page .search:disabled { opacity: 0.5; }
+.searchIcon {
+  position: absolute;
+  left: 20PX;
+  top: 34PX;
+  width: 28PX;
+  height: 28PX;
+  transform: translateY(-50%);
+  fill: none;
+  stroke: #8b9098;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.clear {
+  position: absolute;
+  right: 6PX;
+  top: 6PX;
+  width: 56PX;
+  height: 56PX;
+  border: none;
+  background: none;
+  color: #c3c6cb;
+  font-size: 36PX;
+  line-height: 1;
+}
+.results {
+  position: absolute;
+  top: 76PX;
+  left: 0;
+  right: 0;
+  /* 92 above it + 16 below; --seen leaves out the on-screen keyboard. */
+  max-height: calc(var(--seen, 100vh) - 108PX);
+  overscroll-behavior: contain;
+  overflow-y: auto;
+  border-radius: 16PX;
+  border: 2PX solid #3a3f47;
+  background: #1c2026;
+  box-shadow: 0 20PX 50PX rgba(0, 0, 0, 0.6);
+}
+.result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12PX;
+  width: 100%;
+  min-height: 68PX;
+  padding: 10PX 22PX;
+  border: none;
+  border-bottom: 1PX solid #2c3138;
+  background: none;
+  color: #f4f4f1;
+  font-size: 26PX;
+  font-weight: 700;
+  text-align: left;
+}
+.result:last-child { border-bottom: none; }
+.result:active { background: rgba(46, 184, 114, 0.25); }
+.resultTag { font-size: 17PX; color: #4fd492; }
+.resultNote { padding: 20PX 22PX; font-size: 21PX; color: #a4a8ae; }
+
+.full {
+  flex: none;
+  width: 68PX;
+  height: 68PX;
+  display: grid;
+  place-items: center;
+  border-radius: 16PX;
+  border: 2PX solid #3a3f47;
+  background: #181b20;
+  color: #c3c6cb;
+}
+.full svg { width: 28PX; height: 28PX; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.fullCorner { position: absolute; top: 16PX; right: 16PX; }
+
+/* ── Now hitting ── */
+.now {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 18PX;
+  min-height: 116PX;
+  padding: 14PX 22PX;
+  box-sizing: border-box;
+  border-radius: 20PX;
+  background: #1c2026;
+}
+.nowOn { background: #14603c; }
+.nowOn .eyebrow { color: #bfe9d2; }
+.nowText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2PX; }
+.nowName {
+  font-size: 56PX;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nowNote { font-size: 17PX; font-weight: 600; color: #ffd98a; }
+.nobody {
+  flex: none;
+  min-width: 130PX;
+  height: 68PX;
+  padding: 0 24PX;
+  border-radius: 14PX;
+  border: 2PX solid rgba(255, 255, 255, 0.45);
+  background: rgba(0, 0, 0, 0.18);
+  color: #fff;
+  font-size: 22PX;
+  font-weight: 700;
+}
+.nobody:active { background: rgba(0, 0, 0, 0.4); }
+.warn {
+  flex: none;
+  padding: 14PX 20PX;
+  border-radius: 14PX;
+  background: #5a3d08;
+  color: #ffe6b3;
+  font-size: 20PX;
+  font-weight: 700;
+}
+
+/* ── Names ── */
+.scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+/* Few athletes: the buttons grow into the space. Many: they stop at 112px
+   and the list scrolls. */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230PX, 1fr));
+  grid-auto-rows: minmax(112PX, 176PX);
+  align-content: start;
+  height: 100%;
+  gap: 12PX;
+}
+.athlete {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: 112PX;
+  padding: 12PX 20PX;
+  border-radius: 18PX;
+  border: 2PX solid #343942;
+  background: #1c2026;
+  color: #f4f4f1;
+  text-align: left;
+}
+.athlete:active { background: #2a3038; }
+.athlete:disabled { opacity: 0.45; }
+.athleteOn.athleteOn { border-color: #2eb872; background: #14603c; }
+.first,
+.last { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.first { font-size: 34PX; font-weight: 800; line-height: 1.25; letter-spacing: -0.01em; }
+.last { font-size: 23PX; font-weight: 600; color: #c3c6cb; }
+.athleteOn .last { color: #d5f2e2; }
+.empty { margin: 0; padding: 60PX 20PX; text-align: center; font-size: 24PX; color: #a4a8ae; }
+
+/* Phone-sized: only so it still works if someone opens it there. */
+@media (max-width: 600px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .athlete { min-height: 88PX; padding: 10PX 14PX; }
+  .first { font-size: 25PX; }
+  .last { font-size: 18PX; }
+  .nowName { font-size: 34PX; }
+  .nobody { min-width: 0; padding: 0 16PX; }
+}

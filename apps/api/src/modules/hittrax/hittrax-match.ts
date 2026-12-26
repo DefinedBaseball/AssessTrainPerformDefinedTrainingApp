@@ -134,6 +134,8 @@ export interface CapturedPitch {
 export interface Selection {
   at: number;
   playerId: string | null;
+  /** Picked on the cage tablet (absent = on the capture page). */
+  by?: 'cage';
 }
 
 export type MatchHow = 'counter' | 'time' | 'tee' | 'selection';

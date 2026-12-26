@@ -1524,6 +1524,10 @@ model HitTraxCapture {
   clockSkewMs Int       @default(0)
   /// Athlete picked at each moment: JSON [{ at, playerId }] (playerId null = nobody).
   selections  String    @default("[]")
+  /// The session's athletes (the picker buttons, on the page and the cage
+  /// tablet), in order: JSON [playerId]. Null = never set (captures from
+  /// before this existed): everyone picked so far.
+  lineup      String?
   /// The HitTrax pitch counter last read, and the reset block it belongs to.
   lastP       Int?
   block       Int       @default(0)
@@ -1539,6 +1543,25 @@ model HitTraxCapture {
 
   @@index([status, startedAt])
   @@index([startedAt])
+}
+
+/// A tablet in the cage where athletes pick who's hitting (/cage). It signs in
+/// with its own key, not a coach login: it can only see names and pick the
+/// hitter for the capture running now (see modules/hittrax/cage.*).
+model CageScreen {
+  id            String    @id @default(uuid())
+  name          String
+  /// SHA-256 of the tablet's key. Null until the 6-digit code is entered.
+  tokenHash     String?   @unique
+  /// The code shown to the coach while adding a tablet (cleared once used).
+  pairCode      String?
+  pairExpiresAt DateTime?
+  createdById   String
+  createdAt     DateTime  @default(now())
+  connectedAt   DateTime?
+  lastSeenAt    DateTime?
+
+  @@index([pairCode])
 }
 
 /// One pitch (or tee swing) seen on the HitTrax screen during a capture.

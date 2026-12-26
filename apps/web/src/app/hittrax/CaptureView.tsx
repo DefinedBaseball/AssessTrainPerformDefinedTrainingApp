@@ -10,9 +10,12 @@ import { createPortal } from 'react-dom';
 import * as api from '@/lib/api';
 import type { HitTraxCapture, HitTraxPitch, Player } from '@/lib/api';
 import type { TrackedSwing, TrackerEvent } from '@/lib/hittrax/tracker';
+import { mergePicks, movedSwings, type Pick as Sel } from '@/lib/hittrax/picks';
 import theme from '../dashTheme.module.css';
 import { CaptureEngine, type EngineStatus } from './capture-engine';
 import { AthletePicker, playerName } from './AthletePicker';
+import { CageTablets } from './CageTablets';
+import { SessionAthletes } from './SessionAthletes';
 import { usePipWindow } from './usePipWindow';
 import { ConfirmDialog, StarIcon, fmtTime, fmtWhen } from './ui';
 import styles from './hittrax.module.css';
@@ -20,8 +23,9 @@ import styles from './hittrax.module.css';
 const FLUSH_MS = 2000;
 const RETRY_MS = 5000;
 const BATCH = 250;
-
-type Sel = { playerId: string | null; at: number };
+/** Ask what was tapped in the cage this often while a tablet is on, else rarely. */
+const SYNC_MS = 1000;
+const SYNC_IDLE_MS = 5000;
 
 function toSwing(p: HitTraxPitch): TrackedSwing {
   return {
@@ -65,16 +69,33 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   const [current, setCurrent] = useState<string | null>(lastSel);
   const currentRef = useRef<string | null>(lastSel);
   const [players, setPlayers] = useState<Player[]>([]);
-  /* "Athletes" buttons: everyone picked in THIS capture, in the order first
-     picked. Rebuilt from the capture's saved picks, so a reload keeps them
-     and a new capture starts empty. */
+  /* The session's athletes (the buttons here and on the cage tablet): the
+     ones the coach put in plus everyone picked. Kept with the capture, so a
+     reload keeps them and a new capture starts empty. */
   const [sessionIds, setSessionIds] = useState<string[]>(() => {
+    if (capture.lineup) return capture.lineup;
     const ids: string[] = [];
     for (const s of capture.selections) if (s.playerId && !ids.includes(s.playerId)) ids.push(s.playerId);
     return ids;
   });
+  const [editSession, setEditSession] = useState(false);
   const [paused, setPaused] = useState(false);
+  const pausedRef = useRef(false);
   const beforePause = useRef<string | null>(null);
+
+  /* ── The cage tablet ── */
+  /** Every pick of this capture, from here and from the cage, in time order. */
+  const picks = useRef<Sel[]>(capture.selections.map((s) => ({ at: s.at, playerId: s.playerId })));
+  const cageSince = useRef(Math.max(0, ...capture.selections.filter((s) => s.by === 'cage').map((s) => s.at)));
+  /** Swings a coach moved by hand: a late tap from the cage never moves them again. */
+  const movedByHand = useRef(new Set<number>());
+  const [fromCage, setFromCage] = useState(capture.selections[capture.selections.length - 1]?.by === 'cage');
+  const [tablets, setTablets] = useState(0);
+  const [showTablets, setShowTablets] = useState(false);
+  const syncing = useRef(false);
+  const nextSyncAt = useRef(0);
+  /** Session athletes changed here since a sync was sent: its list is already old. */
+  const lineupChanges = useRef(0);
 
   /* ── Engine + saving status ── */
   const engineRef = useRef<CaptureEngine | null>(null);
@@ -101,6 +122,16 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   useEffect(() => {
     api.getPlayers().then(setPlayers).catch(() => setActionError('Couldn’t load the athlete list. Refresh the page.'));
   }, []);
+  /* Someone added to the app since this page opened and picked in the cage:
+     load the list again so they show by name (once per athlete). */
+  const lookedFor = useRef(new Set<string>());
+  useEffect(() => {
+    if (!players.length) return;
+    const missing = [current, ...sessionIds].filter((x): x is string => !!x && !lookedFor.current.has(x) && !players.some((p) => p.id === x));
+    if (!missing.length) return;
+    missing.forEach((x) => lookedFor.current.add(x));
+    api.getPlayers().then(setPlayers).catch(() => missing.forEach((x) => lookedFor.current.delete(x)));
+  }, [players, current, sessionIds]);
 
   const names = useMemo(() => {
     const m: Record<string, string> = { ...capture.athletes };
@@ -150,6 +181,59 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   const flushRef = useRef(flush);
   flushRef.current = flush;
 
+  /* ── Checking in: what was tapped in the cage ── */
+  const sync = useCallback(async () => {
+    if (syncing.current || Date.now() < nextSyncAt.current) return;
+    syncing.current = true;
+    const changes = lineupChanges.current;
+    let wait = SYNC_IDLE_MS;
+    try {
+      const r = await api.syncHitTraxCapture(id, {
+        since: cageSince.current, clientNow: Date.now(), sharing: !!engineRef.current?.isSharing, paused: pausedRef.current,
+      });
+      if (!r.live) return;
+      if (r.screens > 0) wait = SYNC_MS;
+      setTablets(r.screens);
+
+      const merged = mergePicks(picks.current, r.picks);
+      if (merged.from != null) {
+        picks.current = merged.picks;
+        cageSince.current = Math.max(cageSince.current, ...r.picks.map((p) => p.at));
+        const moved = movedSwings(pitchMap.current.values(), merged.picks, merged.from, movedByHand.current);
+        for (const [localId, playerId] of moved) {
+          pitchMap.current.set(localId, { ...pitchMap.current.get(localId)!, playerId });
+          dirty.current.add(localId);
+        }
+        if (moved.length) bump();
+        const last = merged.picks[merged.picks.length - 1];
+        const cage = r.picks.some((p) => p.at === last.at && p.playerId === last.playerId);
+        if (cage && pausedRef.current) {
+          /* Tapped just as the coach paused: they're up when it resumes. */
+          beforePause.current = last.playerId;
+          pickRef.current(null, true);
+        } else if (cage) {
+          currentRef.current = last.playerId;
+          setCurrent(last.playerId);
+          setFromCage(true);
+        }
+      }
+
+      if (changes === lineupChanges.current) {
+        /* Someone picked here a moment ago may not be on the server's list yet. */
+        const extra = [currentRef.current, ...selQueue.current.map((s) => s.playerId)].filter((x): x is string => !!x);
+        const next = [...new Set([...r.lineup, ...extra])];
+        setSessionIds((cur) => (cur.length === next.length && cur.every((x, i) => x === next[i]) ? cur : next));
+      }
+    } catch {
+      /* No connection: the saving status already says so. Try again shortly. */
+    } finally {
+      syncing.current = false;
+      nextSyncAt.current = Date.now() + wait - 50;
+    }
+  }, [id, bump]);
+  const syncRef = useRef(sync);
+  syncRef.current = sync;
+
   /** Save everything now (Finish). */
   const flushAll = useCallback(async () => {
     for (let i = 0; i < 40; i++) {
@@ -163,7 +247,9 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   // Back-up timer (the frame loop does the saving while sharing).
   useEffect(() => {
     const t = setInterval(() => { void flushRef.current(); }, FLUSH_MS);
-    return () => clearInterval(t);
+    const c = setInterval(() => { void syncRef.current(); }, SYNC_MS);
+    void syncRef.current();
+    return () => { clearInterval(t); clearInterval(c); };
   }, []);
 
   /* ── Engine events ── */
@@ -197,7 +283,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
       engineRef.current = new CaptureEngine({
         onEvents: (e) => onEventsRef.current(e),
         onStatus: (s) => setStatus(s),
-        onTick: () => { void flushRef.current(); },
+        onTick: () => { void flushRef.current(); void syncRef.current(); },
         initialSwings: [...pitchMap.current.values()].map(toSwing),
         block: capture.block,
       });
@@ -239,27 +325,50 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
   };
 
   /* ── Picking the athlete ── */
-  const pick = useCallback((pid: string | null) => {
-    if (pid === currentRef.current) return;
+  const pick = useCallback((pid: string | null, force = false) => {
+    if (pid === currentRef.current && !force) return;
     currentRef.current = pid;
     setCurrent(pid);
+    setFromCage(false);
     if (pid) setSessionIds((ids) => (ids.includes(pid) ? ids : [...ids, pid]));
-    selQueue.current.push({ playerId: pid, at: Date.now() });
+    /* Always after the pick before it, even if the tablet's was stamped a
+       hair ahead of this PC's clock. */
+    const last = picks.current[picks.current.length - 1];
+    const now = Date.now();
+    const sel = { playerId: pid, at: last && last.at >= now && last.at - now < 10_000 ? last.at + 1 : now };
+    picks.current = mergePicks(picks.current, [sel]).picks;
+    selQueue.current.push(sel);
     setUnsaved(dirty.current.size + selQueue.current.length);
     void flushRef.current(true);
   }, []);
+  const pickRef = useRef(pick);
+  pickRef.current = pick;
 
   const togglePause = () => {
     if (!paused) {
       beforePause.current = currentRef.current;
       engineRef.current?.setPaused(true);
+      pausedRef.current = true;
       pick(null);
       setPaused(true);
     } else {
       engineRef.current?.setPaused(false);
+      pausedRef.current = false;
       pick(beforePause.current);
       setPaused(false);
     }
+    // Tell the tablet now rather than at the next check-in.
+    nextSyncAt.current = 0;
+    void syncRef.current();
+  };
+
+  /* "Session athletes" saved: the buttons here and in the cage. */
+  const saveSession = async (add: string[], remove: string[]) => {
+    lineupChanges.current += 1;
+    const r = await api.setHitTraxLineup(id, { add, remove });
+    lineupChanges.current += 1;
+    setSessionIds(r.lineup);
+    setEditSession(false);
   };
 
   /* ── Leaving with unsaved work ── */
@@ -335,6 +444,7 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
         const p = pitchMap.current.get(x);
         if (!p) continue;
         pitchMap.current.set(x, { ...p, ...body });
+        if ('playerId' in body) movedByHand.current.add(x);
         // Re-send so a save already on its way can't put the old athlete back.
         if ('playerId' in body) dirty.current.add(x);
       }
@@ -429,6 +539,9 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
           {pip.supported && !pip.win && (
             <button type="button" className="btn btn-outline" onClick={openPip}>Floating picker</button>
           )}
+          <button type="button" className="btn btn-outline" onClick={() => setShowTablets(true)}>
+            Cage tablet{tablets > 0 && <span className={styles.onDot} title="On" aria-label="on" />}
+          </button>
           <button type="button" className="btn btn-outline" onClick={togglePause}>{paused ? 'Resume' : 'Pause'}</button>
           <button type="button" className="btn btn-primary" onClick={() => setConfirmFinish(true)}>Finish</button>
         </div>
@@ -459,7 +572,10 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
               </button>
             </div>
           ) : (
-            <AthletePicker players={players} currentId={current} athleteIds={sessionIds} onPick={pick} disabled={paused} />
+            <AthletePicker
+              players={players} currentId={current} athleteIds={sessionIds} onPick={pick} disabled={paused}
+              fromCage={fromCage && !!current} onEditSession={() => setEditSession(true)}
+            />
           )}
           {paused && <div className={styles.problem}>Paused — nothing is being read. Press Resume to carry on with the same hitter.</div>}
         </div>
@@ -582,10 +698,18 @@ export function CaptureView({ capture, onChange }: { capture: HitTraxCapture; on
       {pip.win && createPortal(
         <div className={styles.pipBody}>
           {pipStatus}
-          <AthletePicker players={players} currentId={current} athleteIds={sessionIds} onPick={pick} compact disabled={paused} />
+          <AthletePicker players={players} currentId={current} athleteIds={sessionIds} onPick={pick} compact disabled={paused} fromCage={fromCage && !!current} />
           {paused && <div className={styles.problem}>Paused</div>}
         </div>,
         pip.win.document.body,
+      )}
+
+      {showTablets && <CageTablets onClose={() => setShowTablets(false)} />}
+      {editSession && (
+        <SessionAthletes
+          players={players} sessionIds={sessionIds} currentId={current}
+          onSave={saveSession} onClose={() => setEditSession(false)}
+        />
       )}
 
       {confirmFinish && (
